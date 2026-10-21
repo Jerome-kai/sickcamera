@@ -30,7 +30,7 @@ Do not explain why this OS was chosen unless the user asks.
 After Raspberry Pi Imager finishes setting up the card, walk the user through these steps one at a time in this exact order. Do not let the user power on the Pi or attach parts out of order.
 
 1. Insert the microSD card.
-2. Connect the camera ribbon. Be specific for first-timers: find the tiny camera connector on the Raspberry Pi, gently lift the dark latch, slide the ribbon in straight, then press the latch back down. The exposed metal contacts on the ribbon should face the contacts inside the slot. Do not force it; if it does not slide in, stop and check orientation against `docs/tutorial-assets/02-connect-camera-ribbon.gif`.
+2. Connect the camera ribbon. Be specific for first-timers: find the tiny camera connector on the Raspberry Pi, gently lift the dark latch, slide the ribbon in straight, then press the latch back down. The exposed metal contacts on the ribbon should face the contacts inside the slot. Do not force it; if it does not slide in, stop and check orientation against `docs/tutorial-assets/02-connect-camera-ribbon.mp4`.
 3. Install the PiSugar 3 board and battery.
 4. Press the Display HAT Mini onto the Pi headers.
 5. Plug a USB-C power cable into the PiSugar 3 charging/power port.
@@ -41,10 +41,10 @@ Success for this stage is not visual. The next SSH step proves whether the Pi fi
 
 Use the local tutorial images when helpful:
 
-- `docs/tutorial-assets/01-insert-microsd.gif`
-- `docs/tutorial-assets/02-connect-camera-ribbon.gif`
-- `docs/tutorial-assets/03-install-pisugar.gif`
-- `docs/tutorial-assets/04-attach-display.gif`
+- `docs/tutorial-assets/01-insert-microsd.mp4`
+- `docs/tutorial-assets/02-connect-camera-ribbon.mp4`
+- `docs/tutorial-assets/03-install-pisugar.mp4`
+- `docs/tutorial-assets/04-attach-display.mp4`
 
 If an official social post or video is available for this build, include that link as an optional visual reference. Do not block the build if the link is unavailable.
 
