@@ -49,10 +49,10 @@ SIDE_CONTROL_TOP_Y = 64
 SIDE_CONTROL_BOTTOM_Y = HEIGHT - 98
 # Defaults only -- the live values are read from the environment in __init__.
 # The real ceiling is the SPI link, not the CPU: a full 480x320 RGB565 frame is
-# 307200 bytes, so at DISPLAY_SPI_HZ=40MHz one frame costs ~61ms and nothing
-# above ~16fps is reachable however much CPU is idle. Raise DISPLAY_SPI_HZ
+# 307200 bytes, so at DISPLAY_SPI_HZ=50MHz one frame costs ~49ms and nothing
+# above ~20fps is reachable however much CPU is idle. Raise DISPLAY_SPI_HZ
 # first if you want more than that.
-PREVIEW_REDRAW_INTERVAL_SECONDS = 1.0 / 15.0
+PREVIEW_REDRAW_INTERVAL_SECONDS = 1.0 / 20.0
 MENU_REDRAW_INTERVAL_SECONDS = 1.0 / 10.0
 ALBUM_REDRAW_INTERVAL_SECONDS = 1.0 / 10.0
 BATTERY_REFRESH_INTERVAL_SECONDS = 20.0

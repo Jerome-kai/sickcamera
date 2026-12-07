@@ -376,12 +376,13 @@ press is spent on waking — it never also takes a photo.
 ## Preview frame rate
 
 The preview's ceiling is the SPI link, not the CPU. A full 480×320 RGB565 frame
-is 307,200 bytes, so at the default `DISPLAY_SPI_HZ=40000000` one frame costs
-about 61 ms — roughly **16 fps maximum**, no matter how idle the processor is.
+is 307,200 bytes, so at the default `DISPLAY_SPI_HZ=50000000` one frame costs
+about 49 ms on the wire. That gives a ceiling of roughly **20 fps** before software overhead.
 
-Defaults are `PREVIEW_TARGET_FPS=15`, `CAMERA_FRAME_RATE=15`, with menus and the
+Defaults are `PREVIEW_TARGET_FPS=20`, `CAMERA_FRAME_RATE=20`, with menus and the
 album at 10 (they are static between key presses, so spending SPI bandwidth on
-them buys nothing).
+them buys nothing). For an existing install, update those two settings and
+`DISPLAY_SPI_HZ=50000000` in `software/.env`, then restart the camera app.
 
 ### Two levers, in order
 
@@ -404,12 +405,11 @@ and reboot.
 
 | `DISPLAY_SPI_HZ` | Frame time | Ceiling |
 |---|---|---|
-| 40000000 (default) | 61 ms | ~16 fps |
-| 50000000 | 49 ms | ~20 fps |
+| 40000000 | 61 ms | ~16 fps |
+| 50000000 (default) | 49 ms | ~20 fps |
 | 62500000 | 39 ms | ~25 fps |
 
-Most ST7796 modules run happily at 50 MHz. Raise it, then raise
-`PREVIEW_TARGET_FPS` and `CAMERA_FRAME_RATE` to match. **If you see torn,
+Most ST7796 modules run happily at 50 MHz. **If you see torn,
 speckled or colour-shifted frames, the clock is too high for your wiring** —
 step back down. Long or untwisted SPI jumpers are the usual limit; the carrier
 PCB planned for v2 should tolerate more than dupont wires do.
@@ -463,7 +463,7 @@ limit; if CPU is pinned, lower the target instead.
 | `Permission denied` on gpiochip/spidev | re-login after `install_service.sh` (group membership), or run once with `sudo` to confirm wiring |
 | Buttons never register | pull-up bias needs a modern kernel (5.15+ image); check `gpioinfo` shows the lines as unused; worst case add external 10kΩ pull-ups to 3.3V |
 | UI has black side bars | expected (4:3 UI on a 3:2 panel); `DISPLAY_FIT=stretch` to fill |
-| Preview `display_fps` well below `capture_fps` | SPI throughput: set `DISPLAY_SPI_HZ=40000000`, and raise the kernel spidev buffer so each frame needs 8× fewer ioctls — add `spidev.bufsiz=65536` to `extraargs=` in `/boot/orangepiEnv.txt`, reboot, confirm with `cat /sys/module/spidev/parameters/bufsiz` |
+| Preview `display_fps` well below `capture_fps` | SPI throughput: check `DISPLAY_SPI_HZ=50000000`, and raise the kernel spidev buffer so each frame needs 8× fewer ioctls — add `spidev.bufsiz=65536` to `extraargs=` in `/boot/orangepiEnv.txt`, reboot, confirm with `cat /sys/module/spidev/parameters/bufsiz` |
 | Works when started by hand, dead after a reboot | the service raced USB enumeration and exhausted its restart budget. Confirm with `systemctl status imagegencam` showing `start request repeated too quickly`. Fixed by `CAMERA_OPEN_TIMEOUT_SECONDS` (the app now waits for the device) plus a longer restart window — rerun `install_service.sh` to pick up the new unit |
 | Wi-Fi menu empty | NetworkManager not installed/managing the interface; see OS setup step 2 |
 | Setup hotspot never appears | rerun `install_service.sh` (adds the sudoers rules), check `WIFI_SETUP_PORTAL=1`, and confirm the adapter supports AP mode: `iw list \| grep -A6 "Supported interface modes"` |
