@@ -102,6 +102,20 @@ Once everything is assembled, your camera works a lot like a very small, very
 weird point-and-shoot. Pick a prompt, snap a photo, and ChatGPT Images 2.0 will
 transform your image.
 
+### Recording video
+
+From the photo viewfinder, press **Down** for video mode. Use **Up / Down** to
+choose **24, 25, 30, 50, or 60 FPS**, then tap **Shutter** to start recording.
+The red **REC** indicator stays on until you tap **Shutter** again. Press
+**Album** after stopping to return to photos. The phone remote uses the same buttons.
+
+Clips are silent H.264 MP4 files saved in `software/data/videos/`. Open the
+phone app’s **Gallery → Video downloads** to save a clip. Video uses the
+configured camera preview resolution and records independently of the display
+refresh rate. Available frame rates depend on the camera at that resolution,
+and actual capture speed also depends on lighting and encoder performance.
+Existing installs need the new `av>=12` dependency in the camera app’s Python environment.
+
 ### Controls
 
 - **Shutter / Power:** short press to take a photo. Long press to power off. To

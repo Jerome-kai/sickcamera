@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import mimetypes
+import shutil
 import zipfile
 from email.utils import formatdate
 from http import HTTPStatus
@@ -1397,12 +1398,16 @@ def render_page(controller, message: str = "") -> bytes:
             </div>
             <p class="status" id="gallery-status" aria-live="polite"></p>
             <div class="gallery-grid" id="gallery-grid"></div>
+            <section id="video-downloads" hidden>
+              <h3>Video downloads</h3>
+              <ul></ul>
+            </section>
           </div>
         </section>
 
         <section class="panel" id="panel-remote">
           <div class="section-title"><h3>Remote</h3></div>
-          <p class="status">Drives the camera exactly like the physical buttons. Watch the panel.</p>
+          <p class="status">Watch the camera display. From photo preview, press Down for video. Use Up or Down to choose FPS, then Shutter to start or stop.</p>
           <div class="remote-pad">
             <button class="remote-btn remote-up" type="button" data-button="ui_up">▲<span>UP</span></button>
             <button class="remote-btn remote-album" type="button" data-button="ui_album">ALBM</button>
@@ -1635,6 +1640,18 @@ def render_page(controller, message: str = "") -> bytes:
           if (!response.ok) return;
           const previous = currentImage()?.filename || null;
           const data = await response.json();
+          const videos = data.videos || [];
+          const downloads = document.getElementById("video-downloads");
+          downloads.hidden = videos.length === 0;
+          downloads.querySelector("ul").replaceChildren(...videos.map((name) => {
+            const link = document.createElement("a");
+            link.textContent = name;
+            link.href = "/download/videos/" + encodeURIComponent(name);
+            link.download = name;
+            const item = document.createElement("li");
+            item.appendChild(link);
+            return item;
+          }));
           images = data.images || [];
           const matchedIndex = images.findIndex((item) => item.filename === previous);
           currentIndex = matchedIndex >= 0 ? matchedIndex : 0;
@@ -2276,6 +2293,24 @@ def build_handler(controller):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if request_path.startswith("/download/videos/"):
+                name = unquote(request_path.removeprefix("/download/videos/"))
+                path = controller.project_root / "data" / "videos" / name
+                if (Path(name).name != name or path.suffix != ".mp4"
+                        or path.is_symlink() or not path.is_file()):
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                with path.open("rb") as clip:
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(path.stat().st_size))
+                    self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}")
+                    self.end_headers()
+                    try:
+                        shutil.copyfileobj(clip, self.wfile)
+                    except (ConnectionResetError, BrokenPipeError):
+                        pass
+                return
             if request_path.startswith("/download/generated/"):
                 relative_path = request_path[len("/download/generated/") :]
                 image_path = get_generated_image_by_relative_path(controller, relative_path)
@@ -2389,7 +2424,9 @@ def build_handler(controller):
                 self.wfile.write(body)
                 return
             if request_path == "/api/images":
-                body = json.dumps({"images": build_generated_image_list(controller)}).encode("utf-8")
+                clips = controller.project_root / "data" / "videos"
+                videos = sorted((p.name for p in clips.glob("*.mp4") if p.is_file() and not p.is_symlink()), reverse=True)
+                body = json.dumps({"images": build_generated_image_list(controller), "videos": videos}).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")

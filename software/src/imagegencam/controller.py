@@ -37,6 +37,7 @@ from .config import (
 )
 from .job_store import PersistentJobStore
 from .openai_client import OpenAIImageEditor, OpenAIImageError, OpenAIMagicPromptPlanner
+from .video import VIDEO_RATES, VideoRecorder
 from .web import delete_cached_thumbnail
 from .wifi_manager import NetworkManagerWifi, WifiNetwork, WifiRollback
 from .wifi_setup import SetupAccessPoint, current_ipv4
@@ -78,7 +79,7 @@ TUTORIAL_PAGES: tuple[tuple[str, str], ...] = (
         "Shutter",
         "The shutter takes a photo, sends it to the AI with the current "
         "prompt, and drops the result in the album. Hold it to seed Magic "
-        "Mode from whatever the camera sees.",
+        "Mode from whatever the camera sees. From preview, press Down for video.",
     ),
     (
         "Prompts",
@@ -274,6 +275,9 @@ class ImageGenCamController:
         self.latest_frame_lock = Lock()
         self.display_lock = Lock()
         self.camera_access_lock = Lock()
+        self.video_fps = 30
+        self.video_recorder: VideoRecorder | None = None
+        self.video_message = ""
         self.image_edit_lock = Lock()
 
         self.latest_preview_frame: Image.Image | None = None
@@ -677,6 +681,55 @@ class ImageGenCamController:
             source_frame = self.latest_preview_frame.copy() if self.latest_preview_frame else None
         return display_frame, source_frame
 
+    def _set_capture_rate(self, fps: int, *, recording: bool) -> None:
+        if hasattr(self.picam2, "set_frame_rate"):
+            self.picam2.set_frame_rate(fps, recording=recording)
+        else:
+            # Picamera2 reports the active sensor mode's minimum frame period in us.
+            minimum_us = self.picam2.camera_controls["FrameDurationLimits"][0]
+            if recording and minimum_us > 1_000_000 / fps * 1.01:
+                raise ValueError(f"{fps} FPS unavailable on camera")
+            self.picam2.set_controls({"FrameRate": fps})
+
+    def _finish_video(self, *, save: bool = True) -> None:
+        """Called with camera_access_lock held."""
+        recorder = self.video_recorder
+        self.video_recorder = None
+        try:
+            if recorder:
+                recorder.close(save=save)
+                if save:
+                    self.video_message = "Saved to phone gallery"
+        except Exception:
+            logger.exception("Could not finalize video")
+            self.video_message = "Could not save video"
+        finally:
+            try:
+                self._set_capture_rate(self.frame_rate, recording=False)
+            except Exception:
+                logger.exception("Could not restore preview frame rate")
+
+    def _toggle_video(self) -> None:
+        with self.camera_access_lock:
+            if self.video_recorder:
+                self._finish_video()
+                return
+            size = self.preview_size
+            if self.camera_rotation_degrees % 180 == 90:
+                size = size[::-1]
+            try:
+                self._set_capture_rate(self.video_fps, recording=True)
+                self.video_recorder = VideoRecorder(
+                    self.project_root / "data" / "videos", size, self.video_fps
+                )
+                self.video_message = ""
+            except Exception as exc:
+                logger.exception("Could not start video")
+                self._finish_video(save=False)
+                self.video_message = (
+                    str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Could not start video"
+                )
+
     def _camera_capture_loop(self) -> None:
         while self.running:
             if self.sleep_active:
@@ -685,11 +738,21 @@ class ImageGenCamController:
             try:
                 with self.camera_access_lock:
                     frame_array = self.picam2.capture_array("main")
+                    recorder = self.video_recorder
                 now = time.monotonic()
                 self._record_capture_frame(now)
                 if self.swap_red_blue:
                     frame_array = frame_array[:, :, [2, 1, 0]]
                 frame = Image.fromarray(frame_array, "RGB")
+                if recorder:
+                    with self.camera_access_lock:
+                        if recorder is self.video_recorder:
+                            try:
+                                recorder.write(self._apply_camera_rotation(frame), now)
+                            except Exception:
+                                logger.exception("Video recording failed")
+                                self._finish_video(save=False)
+                                self.video_message = "Recording failed. Check storage."
                 with self.latest_frame_lock:
                     self.latest_preview_frame = frame
                     self.latest_preview_frame_id += 1
@@ -2069,7 +2132,7 @@ class ImageGenCamController:
             composed = Image.alpha_composite(composed, battery_overlay)
         return composed.convert("RGB")
 
-    def _render_preview_frame(self) -> None:
+    def _render_preview_frame(self, *, video: bool = False) -> None:
         with self.latest_frame_lock:
             source = self.latest_preview_frame
             frame_id = self.latest_preview_frame_id
@@ -2079,7 +2142,20 @@ class ImageGenCamController:
         with self.latest_frame_lock:
             if frame_id == self.latest_preview_frame_id:
                 self.latest_display_frame = base
-        self._render_to_display(self._compose_preview_overlay(base), decorate_battery=False)
+        if video:
+            base = base.copy()
+            draw = ImageDraw.Draw(base)
+            recording = self.video_recorder is not None
+            label = f"{'REC' if recording else 'Video'}  {self.video_fps} FPS"
+            draw.rectangle((0, 0, WIDTH, 28), fill=(150, 20, 24) if recording else (20, 20, 20))
+            draw.text((8, 5), label, font=self._load_font(15), fill="white")
+            hint = "Shutter to stop" if recording else "Up/Down: FPS   Shutter: record   Album: exit"
+            draw.rectangle((0, HEIGHT - 40, WIDTH, HEIGHT), fill=(20, 20, 20))
+            draw.text((6, HEIGHT - 38), self.video_message, font=self._load_font(12), fill="white")
+            draw.text((6, HEIGHT - 19), hint, font=self._load_font(11), fill="white")
+            self._render_to_display(base)
+        else:
+            self._render_to_display(self._compose_preview_overlay(base), decorate_battery=False)
 
     def _render_prompt_picker_frame(self) -> None:
         screen = self._get_modal_background().convert("RGBA")
@@ -4016,6 +4092,18 @@ class ImageGenCamController:
                 self._finish_tutorial()
             return
 
+        if mode == "video":
+            if event == "shutter":
+                self._toggle_video()
+            elif not self.video_recorder:
+                if event == "ui_album":
+                    self._exit_to_preview()
+                elif event in {"ui_up", "ui_down"}:
+                    step = 1 if event == "ui_up" else -1
+                    self.video_fps = VIDEO_RATES[(VIDEO_RATES.index(self.video_fps) + step) % len(VIDEO_RATES)]
+                    self.video_message = ""
+            return
+
         if event in {"model_next", "model_prev"}:
             self._scroll_model_picker(1 if event == "model_next" else -1)
             return
@@ -4145,7 +4233,12 @@ class ImageGenCamController:
             return
 
         if event == "ui_down":
-            if mode == "prompt_picker":
+            if mode == "preview":
+                self.video_message = ""
+                with self.state_lock:
+                    self.state.mode = "video"
+                    self.state.status_message = "Video mode"
+            elif mode == "prompt_picker":
                 self._scroll_prompt_picker(1)
             elif mode == "album":
                 self._scroll_album(1)
@@ -4186,6 +4279,10 @@ class ImageGenCamController:
                 snapshot = self.get_status_snapshot()
                 mode = snapshot["mode"]
 
+                if mode != "video" and self.video_recorder:
+                    with self.camera_access_lock:
+                        self._finish_video()
+
                 if self._should_sleep(now, mode, int(snapshot["pending_jobs"] or 0)):
                     self._enter_sleep()
                     mode = "sleep"
@@ -4215,7 +4312,7 @@ class ImageGenCamController:
                         self._render_capture_feedback_frame()
                         self.menu_last_redraw_at = now
                         self.last_drawn_mode = mode
-                elif mode == "preview":
+                elif mode in {"preview", "video"}:
                     with self.latest_frame_lock:
                         frame_id = self.latest_preview_frame_id
                     if (
@@ -4226,7 +4323,7 @@ class ImageGenCamController:
                             and (now - self.preview_last_redraw_at) >= self.preview_redraw_interval
                         )
                     ):
-                        self._render_preview_frame()
+                        self._render_preview_frame(video=mode == "video")
                         self.preview_last_redraw_at = now
                         self.last_drawn_mode = mode
                         self.last_rendered_frame_id = frame_id
@@ -4345,6 +4442,9 @@ class ImageGenCamController:
             pass
         if self.camera_thread and self.camera_thread.is_alive():
             self.camera_thread.join(timeout=0.5)
+        if self.video_recorder:
+            with self.camera_access_lock:
+                self._finish_video()
         if self.capture_worker_thread and self.capture_worker_thread.is_alive():
             self.capture_worker_thread.join(timeout=0.5)
         if self.generation_worker_thread and self.generation_worker_thread.is_alive():
