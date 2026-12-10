@@ -8,6 +8,7 @@ coordination. Pure storage/network helpers live in smaller modules so this file
 can stay focused on device state.
 """
 
+from copy import copy
 import json
 import logging
 import math
@@ -28,6 +29,7 @@ from urllib.parse import quote, unquote
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 import qrcode
 
+from .ai_video import edit_clip
 from .config import (
     MagicHistoryStore,
     ModelPresetStore,
@@ -275,6 +277,8 @@ class ImageGenCamController:
         self.latest_frame_lock = Lock()
         self.display_lock = Lock()
         self.camera_access_lock = Lock()
+        self.video_ai = False
+        self.video_recipe = None
         self.video_fps = 30
         self.video_recorder: VideoRecorder | None = None
         self.video_message = ""
@@ -700,6 +704,17 @@ class ImageGenCamController:
                 recorder.close(save=save)
                 if save:
                     self.video_message = "Saved to phone gallery"
+                    if self.video_recipe:
+                        output = recorder.path.with_stem(recorder.path.stem + "-ai")
+                        job = GenerationJob(capture_path=recorder.path, generated_path=output,
+                                            **self.video_recipe["prompt"])
+                        try:
+                            self._save_generation_job(job, video=self.video_recipe["settings"])
+                        except Exception:
+                            logger.exception("Could not queue AI video")
+                            self.video_message = "Original saved. AI queue failed."
+                        else:
+                            self.video_message = "Original saved. AI video queued."
         except Exception:
             logger.exception("Could not finalize video")
             self.video_message = "Could not save video"
@@ -717,6 +732,25 @@ class ImageGenCamController:
             size = self.preview_size
             if self.camera_rotation_degrees % 180 == 90:
                 size = size[::-1]
+            self.video_recipe = None
+            if self.video_ai:
+                if self.max_pending_generations and self.generation_job_store.count() >= self.max_pending_generations:
+                    self.video_message = "Generation queue is full"
+                    return
+                button = self.prompt_order[self.selected_prompt_index]
+                prompt = self.prompt_entries[button]
+                recipe = dict(prompt_button=button, prompt_title=prompt["title"], prompt_body=prompt["body"])
+                if self.magic_mode_active:
+                    magic = self.current_magic_prompt
+                    if self.magic_prompt_pending or magic is None:
+                        self.video_message = "Create a Magic prompt first"
+                        return
+                    recipe = dict(prompt_button="magic", prompt_title=magic.title, prompt_body=magic.body,
+                                  reference_paths=(magic.reference_capture_path,), magic_history_id=magic.history_id)
+                self.video_recipe = {
+                    "prompt": recipe,
+                    "settings": dict(fps=self.video_fps, model=self.image_editor.model, api=self.image_editor.api_mode),
+                }
             try:
                 self._set_capture_rate(self.video_fps, recording=True)
                 self.video_recorder = VideoRecorder(
@@ -992,7 +1026,7 @@ class ImageGenCamController:
         retry_step = max(0, int(attempts) - 1)
         return min(QUEUE_RETRY_MAX_SECONDS, QUEUE_RETRY_BASE_SECONDS * (2**retry_step))
 
-    def _save_generation_job(self, job: GenerationJob) -> None:
+    def _save_generation_job(self, job: GenerationJob, *, video: dict | None = None) -> None:
         created_at = datetime.now().isoformat(timespec="seconds")
         payload: dict[str, object] = {
             "created_at": created_at,
@@ -1008,6 +1042,8 @@ class ImageGenCamController:
             "magic_history_id": job.magic_history_id,
             "last_error": None,
         }
+        if video:
+            payload["video"] = video
         self.generation_job_store.save_entry(job.generated_path.stem, payload)
         self._refresh_pending_jobs_count()
 
@@ -2147,11 +2183,17 @@ class ImageGenCamController:
             draw = ImageDraw.Draw(base)
             recording = self.video_recorder is not None
             label = f"{'REC' if recording else 'Video'}  {self.video_fps} FPS"
+            if self.video_ai:
+                button = self.prompt_order[self.selected_prompt_index]
+                magic = self.current_magic_prompt if self.magic_mode_active else None
+                title = magic.title if magic else self.prompt_entries[button]["title"]
+                label = self._truncate_text_pixels(f"AI {label}  {title}", self._load_font(15), WIDTH - 16)
             draw.rectangle((0, 0, WIDTH, 28), fill=(150, 20, 24) if recording else (20, 20, 20))
             draw.text((8, 5), label, font=self._load_font(15), fill="white")
-            hint = "Shutter to stop" if recording else "Up/Down: FPS   Shutter: record   Album: exit"
+            hint = "Shutter to stop" if recording else "Up/Down: FPS   Prompt: AI   Album: exit"
             draw.rectangle((0, HEIGHT - 40, WIDTH, HEIGHT), fill=(20, 20, 20))
-            draw.text((6, HEIGHT - 38), self.video_message, font=self._load_font(12), fill="white")
+            note = "Shutter: record (1 AI edit/frame)" if self.video_ai else "Shutter: record"
+            draw.text((6, HEIGHT - 38), self.video_message or ("" if recording else note), font=self._load_font(12), fill="white")
             draw.text((6, HEIGHT - 19), hint, font=self._load_font(11), fill="white")
             self._render_to_display(base)
         else:
@@ -3337,6 +3379,16 @@ class ImageGenCamController:
 
             started_at = time.monotonic()
             try:
+                if video := payload.get("video"):
+                    editor = copy(self.image_editor)
+                    editor.model, editor.api_mode = video["model"], video["api"]
+                    edit_clip(job.capture_path, job.generated_path,
+                              self.generation_job_store.path / "frames" / job_id,
+                              int(video["fps"]), editor, job.prompt_body, job.reference_paths)
+                    self.generation_job_store.delete_entry(job_id)
+                    self._refresh_pending_jobs_count()
+                    self.video_message = "AI video ready in phone gallery"
+                    continue
                 # Only trust a pre-existing output if it is a complete image.
                 # edit_image writes it in one shot but not atomically, so a
                 # power cut or a fail-fast exit mid-write leaves a truncated
@@ -3394,6 +3446,8 @@ class ImageGenCamController:
                         if will_retry
                         else "Generation failed. Photo kept; edit not made."
                     )
+                if payload.get("video"):
+                    self.video_message = "AI video queued for retry" if will_retry else "AI edit failed. Original saved."
                 self.preview_overlay_dirty = True
 
     def _register_completed_generation(self, result_path: Path, job: GenerationJob) -> None:
@@ -4096,7 +4150,10 @@ class ImageGenCamController:
             if event == "shutter":
                 self._toggle_video()
             elif not self.video_recorder:
-                if event == "ui_album":
+                if event == "ui_prompt":
+                    self.video_ai = not self.video_ai
+                    self.video_message = ""
+                elif event == "ui_album":
                     self._exit_to_preview()
                 elif event in {"ui_up", "ui_down"}:
                     step = 1 if event == "ui_up" else -1
@@ -4148,7 +4205,7 @@ class ImageGenCamController:
         if mode == "capture_feedback":
             return
 
-        if mode == "preview" and self.magic_mode_active:
+        if mode == "preview" and self.magic_mode_active and event != "ui_down":
             if event == "ui_prompt":
                 self._stop_magic_mode()
                 return
@@ -4234,6 +4291,7 @@ class ImageGenCamController:
 
         if event == "ui_down":
             if mode == "preview":
+                self.video_ai = False
                 self.video_message = ""
                 with self.state_lock:
                     self.state.mode = "video"

@@ -109,6 +109,8 @@ choose **24, 25, 30, 50, or 60 FPS**, then tap **Shutter** to start recording.
 The red **REC** indicator stays on until you tap **Shutter** again. Press
 **Album** after stopping to return to photos. The phone remote uses the same buttons.
 
+In video mode, **Prompt** toggles AI editing. Choose the photo prompt and model before entering video mode. After you stop recording, the camera keeps the original and queues one image edit per captured frame with that prompt. A one-second 24 FPS clip can use 24 billable edits. The finished `-ai.mp4` appears beside the original in Video downloads.
+
 Clips are silent H.264 MP4 files saved in `software/data/videos/`. Open the
 phone app’s **Gallery → Video downloads** to save a clip. Video uses the
 configured camera preview resolution and records independently of the display
