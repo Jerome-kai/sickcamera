@@ -137,7 +137,7 @@ private fun openAppSettings(context: Context) {
     }
 }
 
-private suspend fun cameraProvider(context: Context): ProcessCameraProvider =
+internal suspend fun cameraProvider(context: Context): ProcessCameraProvider =
     suspendCancellableCoroutine { continuation ->
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
@@ -183,9 +183,12 @@ fun CameraScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var video by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (granted) {
-            CameraContent(container, onOpenAlbum, onOpenSettings, onOpenPrompts, onOpenModels)
+        if (granted && video) {
+            io.github.jeromekai.latent.video.VideoScreen(container, onBack = { video = false })
+        } else if (granted) {
+            CameraContent(container, onOpenAlbum, onOpenSettings, onOpenPrompts, onOpenModels, onVideo = { video = true })
         } else {
             Column(
                 Modifier.align(Alignment.Center).padding(32.dp),
@@ -216,6 +219,7 @@ private fun CameraContent(
     onOpenSettings: () -> Unit,
     onOpenPrompts: () -> Unit,
     onOpenModels: () -> Unit,
+    onVideo: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -402,6 +406,7 @@ private fun CameraContent(
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings", tint = Color.White) }
+                Text("Video", color = Color.White, modifier = Modifier.clickable(onClick = onVideo).padding(8.dp))
                 if (hasFlash) {
                     Spacer(Modifier.width(8.dp))
                     RoundIcon(onClick = {

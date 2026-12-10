@@ -23,6 +23,7 @@ object PhoneGallery {
     const val ALBUM = "Latent"
 
     fun mimeTypeOf(file: File): String = when (file.extension.lowercase()) {
+        "mp4" -> "video/mp4"
         "png" -> "image/png"
         "webp" -> "image/webp"
         else -> "image/jpeg"
