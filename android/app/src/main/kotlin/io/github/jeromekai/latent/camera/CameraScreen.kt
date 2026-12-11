@@ -137,7 +137,7 @@ private fun openAppSettings(context: Context) {
     }
 }
 
-private suspend fun cameraProvider(context: Context): ProcessCameraProvider =
+internal suspend fun cameraProvider(context: Context): ProcessCameraProvider =
     suspendCancellableCoroutine { continuation ->
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
@@ -183,9 +183,13 @@ fun CameraScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var direct by rememberSaveable { mutableStateOf(false) }
+    var video by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (granted) {
-            CameraContent(container, onOpenAlbum, onOpenSettings, onOpenPrompts, onOpenModels)
+        if (granted && video) {
+            io.github.jeromekai.latent.video.VideoScreen(container, onBack = { video = false })
+        } else if (granted) {
+            CameraContent(container, onOpenAlbum, onOpenSettings, onOpenPrompts, onOpenModels, direct, onDirectChange = { direct = it }, onVideo = { video = true })
         } else {
             Column(
                 Modifier.align(Alignment.Center).padding(32.dp),
@@ -216,6 +220,9 @@ private fun CameraContent(
     onOpenSettings: () -> Unit,
     onOpenPrompts: () -> Unit,
     onOpenModels: () -> Unit,
+    direct: Boolean,
+    onDirectChange: (Boolean) -> Unit,
+    onVideo: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -312,11 +319,11 @@ private fun CameraContent(
         // gives no flash. CameraSession.shoot and seedMagic check the same
         // things again once the file exists; that is the backstop, not the gate.
         val current = session.state.value
-        if (magic) {
+        if (!direct && magic) {
             if (!settings.magicEnabled) return
             if (current.magicPending) { session.say("Magic prompt is still being written"); return }
             if (!hasKey) { session.say("Add your API key in Settings first.", isError = true); return }
-        } else {
+        } else if (!direct) {
             if (current.magicActive && current.magicPending) { session.say("Magic prompt is still being written"); return }
             if (current.magicActive && current.magic == null) { session.say("Hold the shutter to create a magic prompt first"); return }
             session.refusal()?.let { session.say(it, isError = true); return }
@@ -337,7 +344,11 @@ private fun CameraContent(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    if (magic) session.seedMagic(file) else session.shoot(file)
+                    when {
+                        direct -> session.saveDirectPhoto(context.applicationContext, file)
+                        magic -> session.seedMagic(file)
+                        else -> session.shoot(file)
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -353,8 +364,9 @@ private fun CameraContent(
         ShutterBus.active = settings.volumeKeyShutter
         onDispose { ShutterBus.active = false }
     }
+    val currentCapture by rememberUpdatedState(::capture)
     LaunchedEffect(Unit) {
-        ShutterBus.events.collect { event -> capture(magic = event == ShutterEvent.MAGIC) }
+        ShutterBus.events.collect { event -> currentCapture(event == ShutterEvent.MAGIC) }
     }
 
     // Transient status line, like the camera's status_message. The text is kept
@@ -402,6 +414,7 @@ private fun CameraContent(
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RoundIcon(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, "Settings", tint = Color.White) }
+                Text("Video", color = Color.White, modifier = Modifier.clickable(onClick = onVideo).padding(8.dp))
                 if (hasFlash) {
                     Spacer(Modifier.width(8.dp))
                     RoundIcon(onClick = {
@@ -424,7 +437,7 @@ private fun CameraContent(
             }
             Spacer(Modifier.height(10.dp))
             TitlePill(
-                text = if (sessionState.magicActive) session.magicPillText(sessionState) else container.selectedPrompt().title,
+                text = if (direct) "Direct photo" else if (sessionState.magicActive) session.magicPillText(sessionState) else container.selectedPrompt().title,
                 magic = sessionState.magicActive,
                 onClick = {
                     if (sessionState.magicActive) {
@@ -435,7 +448,7 @@ private fun CameraContent(
                     }
                 },
             )
-            if (!hasKey) {
+            if (!hasKey && !direct) {
                 Spacer(Modifier.height(10.dp))
                 Box(
                     Modifier.align(Alignment.CenterHorizontally)
@@ -476,7 +489,7 @@ private fun CameraContent(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (models.size >= 2) {
+            if (!direct && models.size >= 2) {
                 ModelDial(
                     models = models,
                     selectedId = container.selectedModel().id,
@@ -494,7 +507,7 @@ private fun CameraContent(
                         session.say("Model: ${preset.label}")
                     },
                 )
-            } else {
+            } else if (!direct) {
                 Text(
                     container.selectedModel().label,
                     color = Color.White.copy(alpha = 0.8f),
@@ -537,8 +550,10 @@ private fun CameraContent(
     if (showPicker) {
         PromptPickerSheet(
             prompts = prompts,
-            selectedId = container.selectedPrompt().id,
+            selectedId = if (direct) "" else container.selectedPrompt().id,
+            onDirect = { onDirectChange(true); showPicker = false },
             onSelect = { prompt ->
+                onDirectChange(false)
                 scope.launch(Dispatchers.IO) {
                     try {
                         container.settings.update { it.copy(selectedPromptId = prompt.id) }

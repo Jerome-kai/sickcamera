@@ -3,4 +3,5 @@
      live beside them and must never be reachable through the share sheet. -->
 <paths>
     <files-path name="generated" path="latent/generated/" />
+    <files-path name="videos" path="latent/videos/" />
 </paths>

@@ -141,6 +141,22 @@ class QueueGalleryGeometryTest {
     }
 
     @Test
+    fun directCapturePublishesOriginalBytesAndKeepsBurstShotsDistinct() {
+        val gallery = Gallery(tmp.root)
+        val now = LocalDateTime.of(2026, 12, 11, 12, 0)
+        val bytes = byteArrayOf(-1, -40, -1, -31, 0, 4, 42, 19, -1, -39)
+        val captures = List(2) { index ->
+            val photo = File(tmp.root, "camera-$index.jpg").apply { writeBytes(bytes) }
+            gallery.saveOriginal(photo, now).also { saved ->
+                assertFalse(photo.exists())
+                assertTrue(saved.readBytes().contentEquals(bytes))
+            }
+        }
+        assertEquals(captures.toSet(), gallery.list().map { it.file }.toSet())
+        assertEquals(2, captures.distinct().size)
+    }
+
+    @Test
     fun listingIsNewestFirstAndSkipsSidecarsAndTempFiles() {
         val gallery = Gallery(tmp.root)
         val day = File(gallery.generatedDir, "2026-10-11").apply { mkdirs() }

@@ -1,0 +1,131 @@
+package io.github.jeromekai.latent.video
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import io.github.jeromekai.latent.AppContainer
+import io.github.jeromekai.latent.core.api.EditRequest
+import io.github.jeromekai.latent.core.api.ImageInput
+import io.github.jeromekai.latent.core.imaging.Geometry
+import io.github.jeromekai.latent.core.imaging.PixelSize
+import io.github.jeromekai.latent.core.queue.GenerationJob
+import io.github.jeromekai.latent.core.store.JsonFiles
+import io.github.jeromekai.latent.data.Images
+import io.github.jeromekai.latent.data.PhoneGallery
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.jcodec.api.android.AndroidSequenceEncoder
+import org.jcodec.common.io.NIOUtils
+import org.jcodec.common.model.Rational
+import java.io.File
+import java.nio.file.Files
+import java.time.LocalDateTime
+import kotlin.math.roundToInt
+
+internal fun videoJob(container: AppContainer, source: File): GenerationJob {
+    val settings = container.settings.value
+    val model = container.selectedModel()
+    val prompt = container.selectedPrompt()
+    val state = container.session.state.value
+    val magic = state.magic.takeIf { state.magicActive }
+    val reference = magic?.referenceCapturePath ?: container.referenceFile(prompt)?.let(container.gallery::relative)
+    return GenerationJob(
+        id = source.nameWithoutExtension, createdAt = LocalDateTime.now().toString(),
+        capturePath = container.gallery.relative(source),
+        generatedPath = container.gallery.relative(File(source.parentFile, source.nameWithoutExtension + "-ai.mp4")),
+        promptId = if (magic == null) prompt.id else "magic",
+        promptTitle = magic?.title ?: prompt.title, promptBody = magic?.body ?: prompt.body,
+        referencePaths = listOfNotNull(reference), magicHistoryId = magic?.id,
+        model = model.model, api = model.api, size = settings.size, quality = settings.quality,
+        outputFormat = settings.outputFormat.wire, outputCompression = settings.outputCompression, variant = "video",
+    )
+}
+
+private fun sampleTimes(source: File): List<Long> {
+    val extractor = MediaExtractor()
+    try {
+        extractor.setDataSource(source.path)
+        val track = (0 until extractor.trackCount).first {
+            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+        }
+        extractor.selectTrack(track)
+        return buildList {
+            while (extractor.sampleTime >= 0) {
+                add(extractor.sampleTime)
+                if (!extractor.advance()) break
+            }
+        }.sorted()
+    } finally {
+        extractor.release()
+    }
+}
+
+internal suspend fun editVideo(container: AppContainer, job: GenerationJob, source: File, output: File) =
+    withContext(Dispatchers.IO) {
+        val cache = File(container.root, "video-edits/${job.id}")
+        if (output.isFile) {
+            cache.deleteRecursively()
+            return@withContext
+        }
+        cache.mkdirs()
+        val times = sampleTimes(source)
+        require(times.isNotEmpty()) { "Video has no frames." }
+        val endpoint = container.endpoint()
+        val refs = job.referencePaths.mapNotNull(container.gallery::resolve).filter(File::isFile).map {
+            ImageInput(it.readBytes(), it.name, PhoneGallery.mimeTypeOf(it))
+        }
+        val reader = MediaMetadataRetriever()
+        val partial = File(cache, "editing.mp4")
+        try {
+            reader.setDataSource(source.path)
+            val durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt().coerceAtLeast(1)
+            // JCodec accumulates timestamps in an Int. Keep the denominator bounded
+            // even when the frame count and millisecond duration are coprime.
+            val milliFps = (times.size * 1_000_000.0 / durationMs).roundToInt().coerceAtLeast(1)
+            val rate = Rational.reduce(milliFps, 1000)
+            NIOUtils.writableChannel(partial).use { channel ->
+                val encoder = AndroidSequenceEncoder(channel, rate)
+                for ((index, pts) in times.withIndex()) {
+                    ensureActive()
+                    val cached = File(cache, "frame-$index.jpg")
+                    if (!cached.isFile) {
+                        val frame = if (Build.VERSION.SDK_INT >= 28) reader.getFrameAtIndex(index)
+                            else reader.getFrameAtTime(pts, MediaMetadataRetriever.OPTION_CLOSEST)
+                        requireNotNull(frame) { "Cannot decode frame $index" }
+                        val size = PixelSize(frame.width, frame.height)
+                        val input = try { Images.jpeg(frame, 90) } finally { frame.recycle() }
+                        val request = EditRequest(
+                            source = ImageInput(input, "frame.jpg", "image/jpeg"), references = refs,
+                            prompt = job.promptBody, model = job.model, api = job.api,
+                            size = Geometry.outputSize(job.size, size), quality = job.quality,
+                            outputFormat = job.outputFormat, outputCompression = job.outputCompression,
+                            timeoutSeconds = container.settings.value.imageTimeoutSeconds,
+                        )
+                        val result = container.editor.edit(endpoint, request)
+                        val image = requireNotNull(BitmapFactory.decodeByteArray(result.bytes, 0, result.bytes.size))
+                        try {
+                            val scale = minOf(1.0, 640.0 / maxOf(size.width, size.height))
+                            val w = ((size.width * scale / 2).roundToInt() * 2).coerceAtLeast(2)
+                            val h = ((size.height * scale / 2).roundToInt() * 2).coerceAtLeast(2)
+                            val scaled = Bitmap.createScaledBitmap(image, w, h, true)
+                            try { JsonFiles.writeBytesAtomic(cached, Images.jpeg(scaled, 90)) }
+                            finally { if (scaled !== image) scaled.recycle() }
+                        } finally { image.recycle() }
+                    }
+                    val bitmap = requireNotNull(BitmapFactory.decodeFile(cached.path))
+                    try { encoder.encodeImage(bitmap) } finally { bitmap.recycle() }
+                }
+                encoder.finish()
+            }
+            Files.move(partial.toPath(), output.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            reader.release()
+            partial.delete()
+        }
+        cache.deleteRecursively()
+        Unit
+    }

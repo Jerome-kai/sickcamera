@@ -20,6 +20,26 @@ updates (see [Signing](#signing) for the one caveat).
 Needs Android 8.0 (API 26) or newer, a camera, and an internet connection when a photo is sent
 to the model.
 
+## Direct capture
+
+Tap the prompt title and choose **Direct photo** to save the camera JPEG with its
+original resolution and orientation metadata. Choose any prompt to resume AI
+photos. **Video → Direct video** records the original silent MP4. Both modes
+work offline without an API key. Originals appear in the app’s Album or Videos
+list. With phone gallery saving enabled, photos also go to Pictures/Latent and
+videos to Movies/Latent on Android 10 and later.
+
+## Video
+
+Choose a prompt and model on the photo screen, then tap **Video**. The FPS
+button cycles through 24, 25, 30, 50 and 60 FPS targets. Tap **Direct video**
+to switch to **AI video**, then **Record** and **Stop**. Recording is silent.
+
+AI video sends each captured frame through the selected photo model with the
+same prompt and reference images. A second at 24 FPS can use 24 billable edits.
+The queue retains completed frame edits across retries. Both MP4 files are in
+**Video → Videos**, where you can share the original or the finished AI clip.
+
 ## Using it
 
 | You want to… | Do this |

@@ -58,7 +58,15 @@ class GenerationWorker(appContext: Context, params: WorkerParameters) : Coroutin
         return try {
             // A previous attempt may have finished the file and died before
             // tidying up; don't pay for the same image twice.
-            if (Images.isUsableImage(output)) {
+            if (job.variant == "video") {
+                val source = container.gallery.resolve(job.capturePath)?.takeIf { it.isFile }
+                    ?: return giveUp(job, "The original video is missing.")
+                concurrency.withPermit { io.github.jeromekai.latent.video.editVideo(container, job, source, output) }
+                container.jobs.delete(job.id)
+                container.refreshQueue()
+                container.onGalleryChanged()
+                Notifications.ready(applicationContext, job.id, job.promptTitle, "Open Video to share your clip.")
+            } else if (Images.isUsableImage(output)) {
                 finish(job, output, skippedReferences = 0)
             } else {
                 val capture = container.gallery.resolve(job.capturePath)?.takeIf { it.isFile }

@@ -54,6 +54,15 @@ class Gallery(val root: File) {
     fun capturePath(id: String, promptId: String, now: LocalDateTime): File =
         File(dayDir(capturesDir, now), "$id-${slug(promptId)}-source.jpg")
 
+    /** The CameraX file is already a finished JPEG with the sensor's EXIF orientation. */
+    fun saveOriginal(photo: File, now: LocalDateTime = LocalDateTime.now()): File {
+        val directory = dayDir(generatedDir, now)
+        directory.mkdirs()
+        val saved = File(directory, "${mediaId(now)}-${java.util.UUID.randomUUID()}-original.jpg")
+        java.nio.file.Files.move(photo.toPath(), saved.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        return saved
+    }
+
     fun magicReferencePath(id: String, now: LocalDateTime): File =
         File(dayDir(capturesDir, now), "$id-magic-reference.jpg")
 

@@ -23,6 +23,7 @@ object PhoneGallery {
     const val ALBUM = "Latent"
 
     fun mimeTypeOf(file: File): String = when (file.extension.lowercase()) {
+        "mp4" -> "video/mp4"
         "png" -> "image/png"
         "webp" -> "image/webp"
         else -> "image/jpeg"
@@ -40,24 +41,33 @@ object PhoneGallery {
      * gone, a gallery provider that throws).
      */
     fun saveToPictures(context: Context, file: File): Uri? {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        return saveCopy(context, file, collection, Environment.DIRECTORY_PICTURES)
+    }
+
+    fun saveToVideos(context: Context, file: File): Uri? {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        return saveCopy(context, file, collection, Environment.DIRECTORY_MOVIES)
+    }
+
+    private fun saveCopy(context: Context, file: File, collection: Uri, directory: String): Uri? {
         if (needsLegacyPermission(context)) return null
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Images.Media.MIME_TYPE, mimeTypeOf(file))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "$directory/$ALBUM")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        }
         // Results are copied in as they finish, so the Save button would
         // otherwise stack a "name (1).jpg" beside every one of them.
-        existingCopy(context, collection, file.name)?.let { return it }
+        existingCopy(context, collection, directory, file.name)?.let { return it }
         val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return null
         return try {
             resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
@@ -77,14 +87,14 @@ object PhoneGallery {
      * Android 10 an app can always see its own entries without any storage
      * permission. Before that, no RELATIVE_PATH exists to match on.
      */
-    private fun existingCopy(context: Context, collection: Uri, name: String): Uri? {
+    private fun existingCopy(context: Context, collection: Uri, directory: String, name: String): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             context.contentResolver.query(
                 collection,
                 arrayOf(MediaStore.Images.Media._ID),
                 "${MediaStore.Images.Media.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
-                arrayOf(name, "${Environment.DIRECTORY_PICTURES}/$ALBUM%"),
+                arrayOf(name, "$directory/$ALBUM%"),
                 null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
