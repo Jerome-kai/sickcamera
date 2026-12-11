@@ -277,6 +277,7 @@ class ImageGenCamController:
         self.latest_frame_lock = Lock()
         self.display_lock = Lock()
         self.camera_access_lock = Lock()
+        self.direct_photo = False
         self.video_ai = False
         self.video_recipe = None
         self.video_fps = 30
@@ -2093,6 +2094,7 @@ class ImageGenCamController:
         current_entry = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]
         return (
             "normal",
+            self.direct_photo,
             current_entry["title"],
             self.ready_unseen_count > 0,
             pending,
@@ -2114,7 +2116,7 @@ class ImageGenCamController:
 
             current_entry = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]
             title = self._truncate_text_pixels(
-                current_entry["title"],
+                "Direct photo" if self.direct_photo else current_entry["title"],
                 title_font,
                 title_box[2] - title_box[0] - 18,
             )
@@ -2183,6 +2185,8 @@ class ImageGenCamController:
             draw = ImageDraw.Draw(base)
             recording = self.video_recorder is not None
             label = f"{'REC' if recording else 'Video'}  {self.video_fps} FPS"
+            if not self.video_ai:
+                label = "Direct " + label
             if self.video_ai:
                 button = self.prompt_order[self.selected_prompt_index]
                 magic = self.current_magic_prompt if self.magic_mode_active else None
@@ -2206,14 +2210,14 @@ class ImageGenCamController:
         screen = self._draw_scroll_hints(screen)
         item_font = self._load_font(14)
         visible_count = 4
-        total_prompts = len(self.prompt_order)
+        choices = [self.prompt_entries[button]["title"] for button in self.prompt_order] + ["Direct photo"]
+        total_prompts = len(choices)
         window_start = max(0, self.prompt_picker_index - 1)
         max_start = max(0, total_prompts - visible_count)
         window_start = min(window_start, max_start)
-        visible_prompt_ids = self.prompt_order[window_start : window_start + visible_count]
+        visible_titles = choices[window_start : window_start + visible_count]
         y = 28
-        for absolute_index, button in enumerate(visible_prompt_ids, start=window_start):
-            entry = self.prompt_entries[button]
+        for absolute_index, title in enumerate(visible_titles, start=window_start):
             box = (54, y, WIDTH - 56, y + 38)
             active = absolute_index == self.prompt_picker_index
             fill = (255, 255, 255, 228) if active else (255, 255, 255, 154)
@@ -2225,7 +2229,7 @@ class ImageGenCamController:
                 outline=(255, 255, 255, 232),
             )
             draw = ImageDraw.Draw(screen)
-            label = self._truncate_text_pixels(entry["title"], item_font, box[2] - box[0] - 24)
+            label = self._truncate_text_pixels(title, item_font, box[2] - box[0] - 24)
             draw.text((box[0] + 12, box[1] + 10), label, font=item_font, fill=(0, 0, 0))
             y += 44
 
@@ -3087,6 +3091,35 @@ class ImageGenCamController:
         image.save(path, format="JPEG", quality=90)
         return path
 
+    def _take_direct_photo(self) -> None:
+        display_frame, source = self._grab_capture_frames()
+        if source is None:
+            with self.state_lock:
+                self.state.status_message = "Preview warming up"
+            return
+        directory = self.generated_root / datetime.now().strftime("%Y-%m-%d")
+        path = directory / f"{self._timestamp()}-original.jpg"
+        partial = path.with_suffix(".jpg.part")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            self._apply_camera_rotation(source).save(partial, format="JPEG", quality=95)
+            partial.replace(path)
+        except OSError as exc:
+            logger.exception("Could not save direct photo")
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove incomplete photo %s", partial)
+            with self.state_lock:
+                self.state.last_error = str(exc)
+                self.state.status_message = "Could not save photo"
+            return
+        self._prepare_capture_feedback(display_frame)
+        with self.state_lock:
+            self.state.mode = "capture_feedback"
+            self.state.last_capture_path = str(path)
+        self._register_album_image(path, "Direct photo")
+
     def _save_magic_reference_capture(self, image: Image.Image) -> Path:
         day_dir = self.capture_root / datetime.now().strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
@@ -3424,7 +3457,7 @@ class ImageGenCamController:
                     time.monotonic() - started_at,
                     job.prompt_title,
                 )
-                self._register_completed_generation(result_path, job)
+                self._register_album_image(result_path, job.prompt_title)
             except Exception as exc:
                 logger.exception("Generation failed")
                 # The recovery path writes to disk, so it can fail too -- and a
@@ -3450,7 +3483,7 @@ class ImageGenCamController:
                     self.video_message = "AI video queued for retry" if will_retry else "AI edit failed. Original saved."
                 self.preview_overlay_dirty = True
 
-    def _register_completed_generation(self, result_path: Path, job: GenerationJob) -> None:
+    def _register_album_image(self, result_path: Path, title: str) -> None:
         current_album_path = self._current_album_path() if self.state.mode == "album" else None
         self.gallery_paths = [path for path in self.gallery_paths if path != result_path]
         self.gallery_paths.insert(0, result_path)
@@ -3470,7 +3503,7 @@ class ImageGenCamController:
             else:
                 self.ready_unseen_count = 0
             self.state.ready_images = self.ready_unseen_count
-            self.state.status_message = f"{job.prompt_title} ready in album"
+            self.state.status_message = f"{title} ready in album"
         self.preview_overlay_dirty = True
 
     def _exit_to_preview(self) -> None:
@@ -3483,6 +3516,8 @@ class ImageGenCamController:
                     self.state.status_message = f"Magic ready: {self.current_magic_prompt.title}"
                 else:
                     self.state.status_message = "Magic mode"
+            elif self.direct_photo:
+                self.state.status_message = "Direct photo"
             else:
                 current_prompt = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]["title"]
                 self.state.status_message = f"Ready with {current_prompt}"
@@ -3491,13 +3526,17 @@ class ImageGenCamController:
         self.preview_overlay_dirty = True
 
     def _enter_prompt_picker(self) -> None:
-        self.prompt_picker_index = self.selected_prompt_index
+        self.prompt_picker_index = len(self.prompt_order) if self.direct_photo else self.selected_prompt_index
         with self.state_lock:
             self.state.mode = "prompt_picker"
             self.state.status_message = "Choose a prompt"
         self.last_drawn_mode = None
 
     def _select_prompt_from_picker(self) -> None:
+        self.direct_photo = self.prompt_picker_index == len(self.prompt_order)
+        if self.direct_photo:
+            self._exit_to_preview()
+            return
         self.selected_prompt_index = self.prompt_picker_index
         selected_button = self.prompt_order[self.selected_prompt_index]
         with self.state_lock:
@@ -4098,7 +4137,7 @@ class ImageGenCamController:
     def _scroll_prompt_picker(self, delta: int) -> None:
         if not self.prompt_order:
             return
-        self.prompt_picker_index = (self.prompt_picker_index + delta) % len(self.prompt_order)
+        self.prompt_picker_index = (self.prompt_picker_index + delta) % (len(self.prompt_order) + 1)
         self.last_drawn_mode = None
 
     def _scroll_album(self, delta: int) -> None:
@@ -4172,6 +4211,8 @@ class ImageGenCamController:
             return
 
         if event == "magic_shutter":
+            if mode in {"preview", "capture_feedback"} and self.direct_photo:
+                return
             if mode in {"preview", "capture_feedback"}:
                 self._queue_magic_prompt_from_current_frame()
             elif mode == "album" and self.magic_mode_active:
@@ -4180,7 +4221,9 @@ class ImageGenCamController:
 
         if event == "shutter":
             if mode in {"preview", "capture_feedback"}:
-                if self.magic_mode_active:
+                if self.direct_photo:
+                    self._take_direct_photo()
+                elif self.magic_mode_active:
                     self._enqueue_magic_generation_from_current_frame()
                 else:
                     self._enqueue_generation_from_current_frame()

@@ -102,6 +102,13 @@ Once everything is assembled, your camera works a lot like a very small, very
 weird point-and-shoot. Pick a prompt, snap a photo, and ChatGPT Images 2.0 will
 transform your image.
 
+### Direct capture
+
+Choose **Prompt → Direct photo** and tap **Shutter** to save the original camera
+frame as a JPEG in the album and phone gallery. Select a prompt to return to
+AI photos. For an original MP4, enter video mode and record with **Direct Video**
+on the display. Both Direct modes work offline without an API key.
+
 ### Recording video
 
 From the photo viewfinder, press **Down** for video mode. Use **Up / Down** to
