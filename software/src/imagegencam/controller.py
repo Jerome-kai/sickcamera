@@ -8,6 +8,7 @@ coordination. Pure storage/network helpers live in smaller modules so this file
 can stay focused on device state.
 """
 
+from copy import copy
 import json
 import logging
 import math
@@ -28,6 +29,7 @@ from urllib.parse import quote, unquote
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 import qrcode
 
+from .ai_video import edit_clip
 from .config import (
     MagicHistoryStore,
     ModelPresetStore,
@@ -37,6 +39,7 @@ from .config import (
 )
 from .job_store import PersistentJobStore
 from .openai_client import OpenAIImageEditor, OpenAIImageError, OpenAIMagicPromptPlanner
+from .video import VIDEO_RATES, VideoRecorder
 from .web import delete_cached_thumbnail
 from .wifi_manager import NetworkManagerWifi, WifiNetwork, WifiRollback
 from .wifi_setup import SetupAccessPoint, current_ipv4
@@ -48,10 +51,10 @@ SIDE_CONTROL_TOP_Y = 64
 SIDE_CONTROL_BOTTOM_Y = HEIGHT - 98
 # Defaults only -- the live values are read from the environment in __init__.
 # The real ceiling is the SPI link, not the CPU: a full 480x320 RGB565 frame is
-# 307200 bytes, so at DISPLAY_SPI_HZ=40MHz one frame costs ~61ms and nothing
-# above ~16fps is reachable however much CPU is idle. Raise DISPLAY_SPI_HZ
+# 307200 bytes, so at DISPLAY_SPI_HZ=50MHz one frame costs ~49ms and nothing
+# above ~20fps is reachable however much CPU is idle. Raise DISPLAY_SPI_HZ
 # first if you want more than that.
-PREVIEW_REDRAW_INTERVAL_SECONDS = 1.0 / 15.0
+PREVIEW_REDRAW_INTERVAL_SECONDS = 1.0 / 20.0
 MENU_REDRAW_INTERVAL_SECONDS = 1.0 / 10.0
 ALBUM_REDRAW_INTERVAL_SECONDS = 1.0 / 10.0
 BATTERY_REFRESH_INTERVAL_SECONDS = 20.0
@@ -78,7 +81,7 @@ TUTORIAL_PAGES: tuple[tuple[str, str], ...] = (
         "Shutter",
         "The shutter takes a photo, sends it to the AI with the current "
         "prompt, and drops the result in the album. Hold it to seed Magic "
-        "Mode from whatever the camera sees.",
+        "Mode from whatever the camera sees. From preview, press Down for video.",
     ),
     (
         "Prompts",
@@ -274,6 +277,12 @@ class ImageGenCamController:
         self.latest_frame_lock = Lock()
         self.display_lock = Lock()
         self.camera_access_lock = Lock()
+        self.direct_photo = False
+        self.video_ai = False
+        self.video_recipe = None
+        self.video_fps = 30
+        self.video_recorder: VideoRecorder | None = None
+        self.video_message = ""
         self.image_edit_lock = Lock()
 
         self.latest_preview_frame: Image.Image | None = None
@@ -677,6 +686,85 @@ class ImageGenCamController:
             source_frame = self.latest_preview_frame.copy() if self.latest_preview_frame else None
         return display_frame, source_frame
 
+    def _set_capture_rate(self, fps: int, *, recording: bool) -> None:
+        if hasattr(self.picam2, "set_frame_rate"):
+            self.picam2.set_frame_rate(fps, recording=recording)
+        else:
+            # Picamera2 reports the active sensor mode's minimum frame period in us.
+            minimum_us = self.picam2.camera_controls["FrameDurationLimits"][0]
+            if recording and minimum_us > 1_000_000 / fps * 1.01:
+                raise ValueError(f"{fps} FPS unavailable on camera")
+            self.picam2.set_controls({"FrameRate": fps})
+
+    def _finish_video(self, *, save: bool = True) -> None:
+        """Called with camera_access_lock held."""
+        recorder = self.video_recorder
+        self.video_recorder = None
+        try:
+            if recorder:
+                recorder.close(save=save)
+                if save:
+                    self.video_message = "Saved to phone gallery"
+                    if self.video_recipe:
+                        output = recorder.path.with_stem(recorder.path.stem + "-ai")
+                        job = GenerationJob(capture_path=recorder.path, generated_path=output,
+                                            **self.video_recipe["prompt"])
+                        try:
+                            self._save_generation_job(job, video=self.video_recipe["settings"])
+                        except Exception:
+                            logger.exception("Could not queue AI video")
+                            self.video_message = "Original saved. AI queue failed."
+                        else:
+                            self.video_message = "Original saved. AI video queued."
+        except Exception:
+            logger.exception("Could not finalize video")
+            self.video_message = "Could not save video"
+        finally:
+            try:
+                self._set_capture_rate(self.frame_rate, recording=False)
+            except Exception:
+                logger.exception("Could not restore preview frame rate")
+
+    def _toggle_video(self) -> None:
+        with self.camera_access_lock:
+            if self.video_recorder:
+                self._finish_video()
+                return
+            size = self.preview_size
+            if self.camera_rotation_degrees % 180 == 90:
+                size = size[::-1]
+            self.video_recipe = None
+            if self.video_ai:
+                if self.max_pending_generations and self.generation_job_store.count() >= self.max_pending_generations:
+                    self.video_message = "Generation queue is full"
+                    return
+                button = self.prompt_order[self.selected_prompt_index]
+                prompt = self.prompt_entries[button]
+                recipe = dict(prompt_button=button, prompt_title=prompt["title"], prompt_body=prompt["body"])
+                if self.magic_mode_active:
+                    magic = self.current_magic_prompt
+                    if self.magic_prompt_pending or magic is None:
+                        self.video_message = "Create a Magic prompt first"
+                        return
+                    recipe = dict(prompt_button="magic", prompt_title=magic.title, prompt_body=magic.body,
+                                  reference_paths=(magic.reference_capture_path,), magic_history_id=magic.history_id)
+                self.video_recipe = {
+                    "prompt": recipe,
+                    "settings": dict(fps=self.video_fps, model=self.image_editor.model, api=self.image_editor.api_mode),
+                }
+            try:
+                self._set_capture_rate(self.video_fps, recording=True)
+                self.video_recorder = VideoRecorder(
+                    self.project_root / "data" / "videos", size, self.video_fps
+                )
+                self.video_message = ""
+            except Exception as exc:
+                logger.exception("Could not start video")
+                self._finish_video(save=False)
+                self.video_message = (
+                    str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Could not start video"
+                )
+
     def _camera_capture_loop(self) -> None:
         while self.running:
             if self.sleep_active:
@@ -685,11 +773,21 @@ class ImageGenCamController:
             try:
                 with self.camera_access_lock:
                     frame_array = self.picam2.capture_array("main")
+                    recorder = self.video_recorder
                 now = time.monotonic()
                 self._record_capture_frame(now)
                 if self.swap_red_blue:
                     frame_array = frame_array[:, :, [2, 1, 0]]
                 frame = Image.fromarray(frame_array, "RGB")
+                if recorder:
+                    with self.camera_access_lock:
+                        if recorder is self.video_recorder:
+                            try:
+                                recorder.write(self._apply_camera_rotation(frame), now)
+                            except Exception:
+                                logger.exception("Video recording failed")
+                                self._finish_video(save=False)
+                                self.video_message = "Recording failed. Check storage."
                 with self.latest_frame_lock:
                     self.latest_preview_frame = frame
                     self.latest_preview_frame_id += 1
@@ -929,7 +1027,7 @@ class ImageGenCamController:
         retry_step = max(0, int(attempts) - 1)
         return min(QUEUE_RETRY_MAX_SECONDS, QUEUE_RETRY_BASE_SECONDS * (2**retry_step))
 
-    def _save_generation_job(self, job: GenerationJob) -> None:
+    def _save_generation_job(self, job: GenerationJob, *, video: dict | None = None) -> None:
         created_at = datetime.now().isoformat(timespec="seconds")
         payload: dict[str, object] = {
             "created_at": created_at,
@@ -945,6 +1043,8 @@ class ImageGenCamController:
             "magic_history_id": job.magic_history_id,
             "last_error": None,
         }
+        if video:
+            payload["video"] = video
         self.generation_job_store.save_entry(job.generated_path.stem, payload)
         self._refresh_pending_jobs_count()
 
@@ -1994,6 +2094,7 @@ class ImageGenCamController:
         current_entry = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]
         return (
             "normal",
+            self.direct_photo,
             current_entry["title"],
             self.ready_unseen_count > 0,
             pending,
@@ -2015,7 +2116,7 @@ class ImageGenCamController:
 
             current_entry = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]
             title = self._truncate_text_pixels(
-                current_entry["title"],
+                "Direct photo" if self.direct_photo else current_entry["title"],
                 title_font,
                 title_box[2] - title_box[0] - 18,
             )
@@ -2069,7 +2170,7 @@ class ImageGenCamController:
             composed = Image.alpha_composite(composed, battery_overlay)
         return composed.convert("RGB")
 
-    def _render_preview_frame(self) -> None:
+    def _render_preview_frame(self, *, video: bool = False) -> None:
         with self.latest_frame_lock:
             source = self.latest_preview_frame
             frame_id = self.latest_preview_frame_id
@@ -2079,7 +2180,28 @@ class ImageGenCamController:
         with self.latest_frame_lock:
             if frame_id == self.latest_preview_frame_id:
                 self.latest_display_frame = base
-        self._render_to_display(self._compose_preview_overlay(base), decorate_battery=False)
+        if video:
+            base = base.copy()
+            draw = ImageDraw.Draw(base)
+            recording = self.video_recorder is not None
+            label = f"{'REC' if recording else 'Video'}  {self.video_fps} FPS"
+            if not self.video_ai:
+                label = "Direct " + label
+            if self.video_ai:
+                button = self.prompt_order[self.selected_prompt_index]
+                magic = self.current_magic_prompt if self.magic_mode_active else None
+                title = magic.title if magic else self.prompt_entries[button]["title"]
+                label = self._truncate_text_pixels(f"AI {label}  {title}", self._load_font(15), WIDTH - 16)
+            draw.rectangle((0, 0, WIDTH, 28), fill=(150, 20, 24) if recording else (20, 20, 20))
+            draw.text((8, 5), label, font=self._load_font(15), fill="white")
+            hint = "Shutter to stop" if recording else "Up/Down: FPS   Prompt: AI   Album: exit"
+            draw.rectangle((0, HEIGHT - 40, WIDTH, HEIGHT), fill=(20, 20, 20))
+            note = "Shutter: record (1 AI edit/frame)" if self.video_ai else "Shutter: record"
+            draw.text((6, HEIGHT - 38), self.video_message or ("" if recording else note), font=self._load_font(12), fill="white")
+            draw.text((6, HEIGHT - 19), hint, font=self._load_font(11), fill="white")
+            self._render_to_display(base)
+        else:
+            self._render_to_display(self._compose_preview_overlay(base), decorate_battery=False)
 
     def _render_prompt_picker_frame(self) -> None:
         screen = self._get_modal_background().convert("RGBA")
@@ -2088,14 +2210,14 @@ class ImageGenCamController:
         screen = self._draw_scroll_hints(screen)
         item_font = self._load_font(14)
         visible_count = 4
-        total_prompts = len(self.prompt_order)
+        choices = [self.prompt_entries[button]["title"] for button in self.prompt_order] + ["Direct photo"]
+        total_prompts = len(choices)
         window_start = max(0, self.prompt_picker_index - 1)
         max_start = max(0, total_prompts - visible_count)
         window_start = min(window_start, max_start)
-        visible_prompt_ids = self.prompt_order[window_start : window_start + visible_count]
+        visible_titles = choices[window_start : window_start + visible_count]
         y = 28
-        for absolute_index, button in enumerate(visible_prompt_ids, start=window_start):
-            entry = self.prompt_entries[button]
+        for absolute_index, title in enumerate(visible_titles, start=window_start):
             box = (54, y, WIDTH - 56, y + 38)
             active = absolute_index == self.prompt_picker_index
             fill = (255, 255, 255, 228) if active else (255, 255, 255, 154)
@@ -2107,7 +2229,7 @@ class ImageGenCamController:
                 outline=(255, 255, 255, 232),
             )
             draw = ImageDraw.Draw(screen)
-            label = self._truncate_text_pixels(entry["title"], item_font, box[2] - box[0] - 24)
+            label = self._truncate_text_pixels(title, item_font, box[2] - box[0] - 24)
             draw.text((box[0] + 12, box[1] + 10), label, font=item_font, fill=(0, 0, 0))
             y += 44
 
@@ -2969,6 +3091,35 @@ class ImageGenCamController:
         image.save(path, format="JPEG", quality=90)
         return path
 
+    def _take_direct_photo(self) -> None:
+        display_frame, source = self._grab_capture_frames()
+        if source is None:
+            with self.state_lock:
+                self.state.status_message = "Preview warming up"
+            return
+        directory = self.generated_root / datetime.now().strftime("%Y-%m-%d")
+        path = directory / f"{self._timestamp()}-original.jpg"
+        partial = path.with_suffix(".jpg.part")
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            self._apply_camera_rotation(source).save(partial, format="JPEG", quality=95)
+            partial.replace(path)
+        except OSError as exc:
+            logger.exception("Could not save direct photo")
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove incomplete photo %s", partial)
+            with self.state_lock:
+                self.state.last_error = str(exc)
+                self.state.status_message = "Could not save photo"
+            return
+        self._prepare_capture_feedback(display_frame)
+        with self.state_lock:
+            self.state.mode = "capture_feedback"
+            self.state.last_capture_path = str(path)
+        self._register_album_image(path, "Direct photo")
+
     def _save_magic_reference_capture(self, image: Image.Image) -> Path:
         day_dir = self.capture_root / datetime.now().strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
@@ -3261,6 +3412,16 @@ class ImageGenCamController:
 
             started_at = time.monotonic()
             try:
+                if video := payload.get("video"):
+                    editor = copy(self.image_editor)
+                    editor.model, editor.api_mode = video["model"], video["api"]
+                    edit_clip(job.capture_path, job.generated_path,
+                              self.generation_job_store.path / "frames" / job_id,
+                              int(video["fps"]), editor, job.prompt_body, job.reference_paths)
+                    self.generation_job_store.delete_entry(job_id)
+                    self._refresh_pending_jobs_count()
+                    self.video_message = "AI video ready in phone gallery"
+                    continue
                 # Only trust a pre-existing output if it is a complete image.
                 # edit_image writes it in one shot but not atomically, so a
                 # power cut or a fail-fast exit mid-write leaves a truncated
@@ -3296,7 +3457,7 @@ class ImageGenCamController:
                     time.monotonic() - started_at,
                     job.prompt_title,
                 )
-                self._register_completed_generation(result_path, job)
+                self._register_album_image(result_path, job.prompt_title)
             except Exception as exc:
                 logger.exception("Generation failed")
                 # The recovery path writes to disk, so it can fail too -- and a
@@ -3318,9 +3479,11 @@ class ImageGenCamController:
                         if will_retry
                         else "Generation failed. Photo kept; edit not made."
                     )
+                if payload.get("video"):
+                    self.video_message = "AI video queued for retry" if will_retry else "AI edit failed. Original saved."
                 self.preview_overlay_dirty = True
 
-    def _register_completed_generation(self, result_path: Path, job: GenerationJob) -> None:
+    def _register_album_image(self, result_path: Path, title: str) -> None:
         current_album_path = self._current_album_path() if self.state.mode == "album" else None
         self.gallery_paths = [path for path in self.gallery_paths if path != result_path]
         self.gallery_paths.insert(0, result_path)
@@ -3340,7 +3503,7 @@ class ImageGenCamController:
             else:
                 self.ready_unseen_count = 0
             self.state.ready_images = self.ready_unseen_count
-            self.state.status_message = f"{job.prompt_title} ready in album"
+            self.state.status_message = f"{title} ready in album"
         self.preview_overlay_dirty = True
 
     def _exit_to_preview(self) -> None:
@@ -3353,6 +3516,8 @@ class ImageGenCamController:
                     self.state.status_message = f"Magic ready: {self.current_magic_prompt.title}"
                 else:
                     self.state.status_message = "Magic mode"
+            elif self.direct_photo:
+                self.state.status_message = "Direct photo"
             else:
                 current_prompt = self.prompt_entries[self.prompt_order[self.selected_prompt_index]]["title"]
                 self.state.status_message = f"Ready with {current_prompt}"
@@ -3361,13 +3526,17 @@ class ImageGenCamController:
         self.preview_overlay_dirty = True
 
     def _enter_prompt_picker(self) -> None:
-        self.prompt_picker_index = self.selected_prompt_index
+        self.prompt_picker_index = len(self.prompt_order) if self.direct_photo else self.selected_prompt_index
         with self.state_lock:
             self.state.mode = "prompt_picker"
             self.state.status_message = "Choose a prompt"
         self.last_drawn_mode = None
 
     def _select_prompt_from_picker(self) -> None:
+        self.direct_photo = self.prompt_picker_index == len(self.prompt_order)
+        if self.direct_photo:
+            self._exit_to_preview()
+            return
         self.selected_prompt_index = self.prompt_picker_index
         selected_button = self.prompt_order[self.selected_prompt_index]
         with self.state_lock:
@@ -3968,7 +4137,7 @@ class ImageGenCamController:
     def _scroll_prompt_picker(self, delta: int) -> None:
         if not self.prompt_order:
             return
-        self.prompt_picker_index = (self.prompt_picker_index + delta) % len(self.prompt_order)
+        self.prompt_picker_index = (self.prompt_picker_index + delta) % (len(self.prompt_order) + 1)
         self.last_drawn_mode = None
 
     def _scroll_album(self, delta: int) -> None:
@@ -4016,6 +4185,21 @@ class ImageGenCamController:
                 self._finish_tutorial()
             return
 
+        if mode == "video":
+            if event == "shutter":
+                self._toggle_video()
+            elif not self.video_recorder:
+                if event == "ui_prompt":
+                    self.video_ai = not self.video_ai
+                    self.video_message = ""
+                elif event == "ui_album":
+                    self._exit_to_preview()
+                elif event in {"ui_up", "ui_down"}:
+                    step = 1 if event == "ui_up" else -1
+                    self.video_fps = VIDEO_RATES[(VIDEO_RATES.index(self.video_fps) + step) % len(VIDEO_RATES)]
+                    self.video_message = ""
+            return
+
         if event in {"model_next", "model_prev"}:
             self._scroll_model_picker(1 if event == "model_next" else -1)
             return
@@ -4027,6 +4211,8 @@ class ImageGenCamController:
             return
 
         if event == "magic_shutter":
+            if mode in {"preview", "capture_feedback"} and self.direct_photo:
+                return
             if mode in {"preview", "capture_feedback"}:
                 self._queue_magic_prompt_from_current_frame()
             elif mode == "album" and self.magic_mode_active:
@@ -4035,7 +4221,9 @@ class ImageGenCamController:
 
         if event == "shutter":
             if mode in {"preview", "capture_feedback"}:
-                if self.magic_mode_active:
+                if self.direct_photo:
+                    self._take_direct_photo()
+                elif self.magic_mode_active:
                     self._enqueue_magic_generation_from_current_frame()
                 else:
                     self._enqueue_generation_from_current_frame()
@@ -4060,7 +4248,7 @@ class ImageGenCamController:
         if mode == "capture_feedback":
             return
 
-        if mode == "preview" and self.magic_mode_active:
+        if mode == "preview" and self.magic_mode_active and event != "ui_down":
             if event == "ui_prompt":
                 self._stop_magic_mode()
                 return
@@ -4145,7 +4333,13 @@ class ImageGenCamController:
             return
 
         if event == "ui_down":
-            if mode == "prompt_picker":
+            if mode == "preview":
+                self.video_ai = False
+                self.video_message = ""
+                with self.state_lock:
+                    self.state.mode = "video"
+                    self.state.status_message = "Video mode"
+            elif mode == "prompt_picker":
                 self._scroll_prompt_picker(1)
             elif mode == "album":
                 self._scroll_album(1)
@@ -4186,6 +4380,10 @@ class ImageGenCamController:
                 snapshot = self.get_status_snapshot()
                 mode = snapshot["mode"]
 
+                if mode != "video" and self.video_recorder:
+                    with self.camera_access_lock:
+                        self._finish_video()
+
                 if self._should_sleep(now, mode, int(snapshot["pending_jobs"] or 0)):
                     self._enter_sleep()
                     mode = "sleep"
@@ -4215,7 +4413,7 @@ class ImageGenCamController:
                         self._render_capture_feedback_frame()
                         self.menu_last_redraw_at = now
                         self.last_drawn_mode = mode
-                elif mode == "preview":
+                elif mode in {"preview", "video"}:
                     with self.latest_frame_lock:
                         frame_id = self.latest_preview_frame_id
                     if (
@@ -4226,7 +4424,7 @@ class ImageGenCamController:
                             and (now - self.preview_last_redraw_at) >= self.preview_redraw_interval
                         )
                     ):
-                        self._render_preview_frame()
+                        self._render_preview_frame(video=mode == "video")
                         self.preview_last_redraw_at = now
                         self.last_drawn_mode = mode
                         self.last_rendered_frame_id = frame_id
@@ -4345,6 +4543,9 @@ class ImageGenCamController:
             pass
         if self.camera_thread and self.camera_thread.is_alive():
             self.camera_thread.join(timeout=0.5)
+        if self.video_recorder:
+            with self.camera_access_lock:
+                self._finish_video()
         if self.capture_worker_thread and self.capture_worker_thread.is_alive():
             self.capture_worker_thread.join(timeout=0.5)
         if self.generation_worker_thread and self.generation_worker_thread.is_alive():

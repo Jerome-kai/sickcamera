@@ -18,6 +18,7 @@ software/data/generated/*
 !software/data/generated/.gitkeep
 software/data/queue/*
 !software/data/queue/.gitkeep
+software/data/videos/
 software/data/thumbnails/
 software/data/ap_password
 # Seeded per-device from .env on first run; committing one would silently

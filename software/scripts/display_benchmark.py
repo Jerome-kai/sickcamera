@@ -61,7 +61,7 @@ def main() -> int:
     print(f"spidev bufsiz : {bufsiz if bufsiz else 'unknown'} bytes")
     if bufsiz:
         print(f"                -> {(-(-307200 // bufsiz))} transfers per 480x320 frame")
-    print(f"DISPLAY_SPI_HZ: {os.environ.get('DISPLAY_SPI_HZ', '40000000')} (from .env)")
+    print(f"DISPLAY_SPI_HZ: {os.environ.get('DISPLAY_SPI_HZ', '50000000')} (from .env)")
     print()
 
     requested = [int(value) for value in sys.argv[1:]] or CLOCKS

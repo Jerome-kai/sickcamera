@@ -195,9 +195,10 @@ class UsbCamera:
     def __init__(self) -> None:
         self._device_index = _env_int("CAMERA_DEVICE", 0)
         self._size = (480, 360)
-        self._frame_rate = 15.0
+        self._frame_rate = 20.0
         self._capture = None
         self._last_frame_at = 0.0
+        self._native_pacing = False
 
     def create_preview_configuration(self, main=None, controls=None, buffer_count=2) -> dict:
         return {"main": main or {}, "controls": controls or {}}
@@ -251,12 +252,23 @@ class UsbCamera:
                 raise RuntimeError(f"{failure} (gave up after {attempts} attempts)")
             time.sleep(1.0)
 
+    def set_frame_rate(self, fps: int, *, recording: bool) -> None:
+        cv2 = self._cv2
+        self._capture.set(cv2.CAP_PROP_FPS, fps)
+        actual = self._capture.get(cv2.CAP_PROP_FPS)
+        # Allow NTSC rates such as 59.94, and sample a faster source down.
+        if recording and (not actual or actual < fps * 0.99):
+            raise ValueError(f"{fps} FPS unavailable on camera")
+        self._frame_rate = fps
+        # At the requested native rate the blocking read supplies the pacing.
+        self._native_pacing = recording and abs(actual - fps) < fps * 0.01
+
     def capture_array(self, name: str = "main"):
         # Throttle to the configured frame rate; cameras that ignore
         # CAP_PROP_FPS would otherwise spin this loop at full USB speed.
         min_interval = 1.0 / self._frame_rate if self._frame_rate > 0 else 0.0
         elapsed = time.monotonic() - self._last_frame_at
-        if elapsed < min_interval:
+        if not self._native_pacing and elapsed < min_interval:
             time.sleep(min_interval - elapsed)
 
         frame = None

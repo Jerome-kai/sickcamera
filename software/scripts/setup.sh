@@ -15,6 +15,9 @@ install_python_deps() {
 
   echo "pip install -r requirements.txt failed. Falling back to a mixed install path."
   "${PROJECT_ROOT}/.venv/bin/pip" install "openai>=1.109.0"
+  if ! "${PROJECT_ROOT}/.venv/bin/pip" install "av>=12"; then
+    echo "Video mode needs PyAV (av>=12). Photo mode can run without it."
+  fi
   if ! "${PROJECT_ROOT}/.venv/bin/pip" install "Pillow>=10.0.0"; then
     echo "pip could not install Pillow. Installing python3-pil from apt instead."
     sudo apt-get update --allow-releaseinfo-change

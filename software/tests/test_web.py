@@ -273,6 +273,35 @@ class LatestGeneratedPathTests(unittest.TestCase):
             self.assertEqual(again.stat().st_mtime_ns, first_mtime)
             self.assertIsNone(get_or_create_thumbnail(controller, "../escape.jpg"))
 
+    def test_gallery_downloads_only_finished_video_files(self) -> None:
+        import json
+        from urllib.error import HTTPError
+        from urllib.request import urlopen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            videos = root / "data" / "videos"
+            videos.mkdir(parents=True)
+            (videos / "clip.mp4").write_bytes(b"finished clip")
+            (videos / "new.mp4.part").write_bytes(b"in progress")
+            (root / "outside.mp4").write_bytes(b"outside")
+            (videos / "link.mp4").symlink_to(root / "outside.mp4")
+            with ThreadingHTTPServer(("127.0.0.1", 0), build_handler(_FakeController(root))) as server:
+                Thread(target=server.serve_forever, daemon=True).start()
+                url = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    with urlopen(url + "/api/images") as response:
+                        self.assertEqual(json.load(response)["videos"], ["clip.mp4"])
+                    with urlopen(url + "/download/videos/clip.mp4") as response:
+                        self.assertEqual(response.headers["Content-Type"], "video/mp4")
+                        self.assertEqual(response.read(), b"finished clip")
+                    for name in ("new.mp4.part", "link.mp4", "..%2F..%2Foutside.mp4"):
+                        with self.assertRaises(HTTPError) as caught:
+                            urlopen(url + "/download/videos/" + name)
+                        self.assertEqual(caught.exception.code, 404)
+                finally:
+                    server.shutdown()
+
     def test_batch_delete_endpoint_removes_all_requested_images(self) -> None:
         import json
         import urllib.request
