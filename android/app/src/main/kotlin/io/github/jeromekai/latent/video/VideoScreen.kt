@@ -109,6 +109,11 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
                         } else {
                             container.onGalleryChanged()
                             message = if (job == null) "Video saved" else "Original saved. AI video queued."
+                            if (job == null && container.settings.value.saveToPhoneGallery) {
+                                CoroutineScope(Dispatchers.IO).launch {
+                                    PhoneGallery.saveToVideos(context.applicationContext, file)
+                                }
+                            }
                             if (job != null) {
                                 // Finalization may follow a rotation or navigation away from this screen.
                                 CoroutineScope(Dispatchers.IO).launch {
@@ -144,7 +149,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
                 if (message.isNotEmpty()) Text(message, color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { ai = !ai; message = "" }, enabled = recording == null) {
-                        Text(if (ai) "AI video" else "Plain video")
+                        Text(if (ai) "AI video" else "Direct video")
                     }
                     Button(onClick = {
                         val rates = listOf(24, 25, 30, 50, 60)

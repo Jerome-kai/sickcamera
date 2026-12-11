@@ -62,6 +62,7 @@ fun PromptPickerSheet(
     prompts: List<Prompt>,
     selectedId: String,
     onSelect: (Prompt) -> Unit,
+    onDirect: () -> Unit,
     onEdit: () -> Unit,
     onDismiss: () -> Unit,
     hasReference: (Prompt) -> Boolean,
@@ -75,6 +76,7 @@ fun PromptPickerSheet(
         Column(Modifier.navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Prompt", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDirect) { Text("Direct photo") }
                 TextButton(onClick = onEdit) { Text("Edit prompts") }
             }
             LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp), state = listState) {

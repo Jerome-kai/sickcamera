@@ -116,6 +116,21 @@ class CameraSession(private val container: AppContainer) {
 
     // ---- normal and magic shots ----------------------------------------------
 
+    fun saveDirectPhoto(context: android.content.Context, photo: File) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val saved = container.gallery.saveOriginal(photo)
+                container.onGenerationComplete()
+                if (container.settings.value.saveToPhoneGallery) {
+                    io.github.jeromekai.latent.data.PhoneGallery.saveToPictures(context, saved)
+                }
+                say("Direct photo saved")
+            } catch (e: Exception) {
+                say("Could not save the direct photo: ${e.localizedMessage}", isError = true)
+            }
+        }
+    }
+
     /** The shutter: a normal shot, or a magic one while magic mode is on. */
     fun shoot(photo: File) {
         val s = state.value
