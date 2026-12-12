@@ -3,6 +3,8 @@
 This fork of [openai/imagegencam](https://github.com/openai/imagegencam) targets an
 **Orange Pi Zero 2** (Allwinner H616, Ubuntu server) instead of the Raspberry Pi Zero 2 W.
 
+The [Rev A enclosure and control PCB](hardware/rev-a/README.md) include printable parts, KiCad sources, fabrication files and a wiring guide for the USB-C powered build.
+
 Parts used:
 
 | Part | Replaces |

@@ -1,0 +1,23 @@
+Reference,Qty,Description,Interface / purchase specification
+PCB,1,Sickcamera Rev A bare carrier,"48 x 76 mm, two layers, 1.6 mm FR-4, 1 oz copper"
+J1,1,Vertical shrouded IDC box header,"26 pins (2 x 13), 2.54 mm pitch, through-hole, DIN 41651 style"
+J2,1,Straight male breakaway header,"1 x 8, 2.54 mm pitch, through-hole"
+J3,1,Straight male breakaway header,"1 x 2, 2.54 mm pitch, through-hole"
+C1,1,100 nF nonpolar ceramic capacitor,"Rated at least 10 V; through-hole, 5.0 mm lead pitch, 5 mm body"
+SW1-SW4,4,Momentary normally-open tactile switch,"6 x 6 mm THT; 6.5 x 4.5 mm pin pattern; 9.5 mm actuator height from PCB; nominal 3.5 mm round stem"
+Shutter,1,MX-compatible momentary plate switch and 1u keycap,"14 x 14 mm opening, 1.5 mm plate, two electrical contacts"
+SBC,1,Orange Pi Zero 2 H616 with installed GPIO pins,"26-pin male header, native USB-A host and USB-C power"
+Display,1,LCDwiki MSP3526 capacitive ST7796U module,"98 x 55.5 mm PCB, 14-pin 2.54 mm header, 5 V VCC and 3.3 V logic"
+Camera,1,USB UVC camera with USB-A plug or matching short cable,"Centred barrel up to 18 mm suggested; M2 square mounting pitch 18 to 30 mm; verify lens reach and cable exit"
+Power,1,Regulated USB supply or enclosed USB power bank and cable,"5 V, 3 A recommended, USB-C plug at Pi"
+J1 cable,1,Straight 26-way IDC socket-to-socket ribbon,"2.54 mm 2 x 13 at both ends; stripe to pin 1; select length after routing"
+J2 cable,1,8-way female-to-female harness,"2.54 mm, one-to-one, mark pin 1 both ends"
+J3 cable,1,Two contact leads with two-way female housing,"2.54 mm at J3; insulated terminals or soldered/insulated joints at switch"
+Body and rear cover,1 each,Printed PETG parts,Use body.stl and rear-cover.stl
+Pi tray and camera plate,1 each,Printed PETG parts,Use pi-tray.stl and camera-plate.stl
+Panel screws,4,M3 x 10 mm plastic thread-forming pan head screws,Rear cover through 3 mm into 2.5 mm pilot
+Tray screws,8,M3 x 8 mm plastic thread-forming pan head screws,Attach both 3 mm plates to chassis bosses
+Display and carrier screws,8,M3 x 6 mm plastic thread-forming screws and insulating washers,"Use low-profile heads; 1.6 mm PCB; 2.5 mm blind pilots; measure before tightening"
+Pi mounting hardware,4 sets,M2.5 x 12 mm machine screws with nuts and insulating washers,"4 mm nylon spacers between Pi and tray"
+Camera mounting hardware,4 sets,M2 x 10 mm machine screws with nuts and washers,"Start with 2.5 mm nylon spacers; select length for actual lens and board"
+Cable tie,1,Small nylon cable tie,"Up to 2.5 mm width, through printed base slots"
