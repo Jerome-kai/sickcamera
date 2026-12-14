@@ -542,8 +542,8 @@ private fun CaptureCard() {
                 checked = settings.volumeKeyShutter,
             ) { on -> container.saveSettings { it.copy(volumeKeyShutter = on) } }
             SwitchRow(
-                title = "Save finished photos to my phone's gallery",
-                detail = "Copies each result into Pictures/${PhoneGallery.ALBUM}.",
+                title = "Save photos and Direct videos to my phone's gallery",
+                detail = "Copies photos to Pictures/${PhoneGallery.ALBUM} and Direct videos to Movies/${PhoneGallery.ALBUM}.",
                 checked = settings.saveToPhoneGallery,
             ) { on ->
                 container.saveSettings { it.copy(saveToPhoneGallery = on) }

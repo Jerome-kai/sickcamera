@@ -67,13 +67,14 @@ object PhoneGallery {
         }
         // Results are copied in as they finish, so the Save button would
         // otherwise stack a "name (1).jpg" beside every one of them.
-        existingCopy(context, collection, directory, file.name)?.let { return it }
+        existingCopy(context, collection, directory, file)?.let { return it }
         val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return null
         return try {
             resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
                 ?: error("no output stream")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                check(resolver.update(uri, published, null, null) == 1) { "Could not publish gallery copy" }
             }
             uri
         } catch (error: Exception) {
@@ -87,14 +88,15 @@ object PhoneGallery {
      * Android 10 an app can always see its own entries without any storage
      * permission. Before that, no RELATIVE_PATH exists to match on.
      */
-    private fun existingCopy(context: Context, collection: Uri, directory: String, name: String): Uri? {
+    private fun existingCopy(context: Context, collection: Uri, directory: String, file: File): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             context.contentResolver.query(
                 collection,
                 arrayOf(MediaStore.Images.Media._ID),
-                "${MediaStore.Images.Media.DISPLAY_NAME} = ? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
-                arrayOf(name, "$directory/$ALBUM%"),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?) " +
+                    "AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} = ?",
+                arrayOf(file.name, "$directory/$ALBUM", "$directory/$ALBUM/", file.length().toString()),
                 null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null

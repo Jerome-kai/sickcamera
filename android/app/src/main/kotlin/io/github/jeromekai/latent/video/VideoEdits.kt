@@ -22,6 +22,7 @@ import org.jcodec.api.android.AndroidSequenceEncoder
 import org.jcodec.common.io.NIOUtils
 import org.jcodec.common.model.Rational
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.time.LocalDateTime
 import kotlin.math.roundToInt
@@ -45,14 +46,30 @@ internal fun videoJob(container: AppContainer, source: File): GenerationJob {
     )
 }
 
+private fun MediaExtractor.selectVideoTrack(source: File) {
+    setDataSource(source.path)
+    val track = (0 until trackCount).firstOrNull {
+        getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+    } ?: throw IOException("No video track in recording")
+    selectTrack(track)
+}
+
+internal fun hasVideoSample(source: File): Boolean {
+    val extractor = MediaExtractor()
+    return try {
+        extractor.selectVideoTrack(source)
+        extractor.sampleTime >= 0
+    } catch (e: IOException) {
+        false
+    } finally {
+        extractor.release()
+    }
+}
+
 private fun sampleTimes(source: File): List<Long> {
     val extractor = MediaExtractor()
     try {
-        extractor.setDataSource(source.path)
-        val track = (0 until extractor.trackCount).first {
-            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-        }
-        extractor.selectTrack(track)
+        extractor.selectVideoTrack(source)
         return buildList {
             while (extractor.sampleTime >= 0) {
                 add(extractor.sampleTime)
@@ -73,7 +90,7 @@ internal suspend fun editVideo(container: AppContainer, job: GenerationJob, sour
         }
         cache.mkdirs()
         val times = sampleTimes(source)
-        require(times.isNotEmpty()) { "Video has no frames." }
+        if (times.isEmpty()) throw IOException("Video has no frames.")
         val endpoint = container.endpoint()
         val refs = job.referencePaths.mapNotNull(container.gallery::resolve).filter(File::isFile).map {
             ImageInput(it.readBytes(), it.name, PhoneGallery.mimeTypeOf(it))
@@ -92,32 +109,40 @@ internal suspend fun editVideo(container: AppContainer, job: GenerationJob, sour
                 for ((index, pts) in times.withIndex()) {
                     ensureActive()
                     val cached = File(cache, "frame-$index.jpg")
-                    if (!cached.isFile) {
-                        val frame = if (Build.VERSION.SDK_INT >= 28) reader.getFrameAtIndex(index)
-                            else reader.getFrameAtTime(pts, MediaMetadataRetriever.OPTION_CLOSEST)
-                        requireNotNull(frame) { "Cannot decode frame $index" }
-                        val size = PixelSize(frame.width, frame.height)
-                        val input = try { Images.jpeg(frame, 90) } finally { frame.recycle() }
-                        val request = EditRequest(
-                            source = ImageInput(input, "frame.jpg", "image/jpeg"), references = refs,
-                            prompt = job.promptBody, model = job.model, api = job.api,
-                            size = Geometry.outputSize(job.size, size), quality = job.quality,
-                            outputFormat = job.outputFormat, outputCompression = job.outputCompression,
-                            timeoutSeconds = container.settings.value.imageTimeoutSeconds,
-                        )
-                        val result = container.editor.edit(endpoint, request)
-                        val image = requireNotNull(BitmapFactory.decodeByteArray(result.bytes, 0, result.bytes.size))
-                        try {
-                            val scale = minOf(1.0, 640.0 / maxOf(size.width, size.height))
-                            val w = ((size.width * scale / 2).roundToInt() * 2).coerceAtLeast(2)
-                            val h = ((size.height * scale / 2).roundToInt() * 2).coerceAtLeast(2)
-                            val scaled = Bitmap.createScaledBitmap(image, w, h, true)
-                            try { JsonFiles.writeBytesAtomic(cached, Images.jpeg(scaled, 90)) }
-                            finally { if (scaled !== image) scaled.recycle() }
-                        } finally { image.recycle() }
+                    if (cached.isFile) {
+                        val bitmap = BitmapFactory.decodeFile(cached.path)
+                        if (bitmap != null) {
+                            try { encoder.encodeImage(bitmap) } finally { bitmap.recycle() }
+                            continue
+                        }
+                        // Rebuild only the damaged frame, retaining other paid edits.
+                        if (!cached.delete()) throw IOException("Cannot replace cached frame $index")
                     }
-                    val bitmap = requireNotNull(BitmapFactory.decodeFile(cached.path))
-                    try { encoder.encodeImage(bitmap) } finally { bitmap.recycle() }
+                    val frame = if (Build.VERSION.SDK_INT >= 28) reader.getFrameAtIndex(index)
+                        else reader.getFrameAtTime(pts, MediaMetadataRetriever.OPTION_CLOSEST)
+                    if (frame == null) throw IOException("Cannot decode video frame $index")
+                    val size = PixelSize(frame.width, frame.height)
+                    val input = try { Images.jpeg(frame, 90) } finally { frame.recycle() }
+                    val request = EditRequest(
+                        source = ImageInput(input, "frame.jpg", "image/jpeg"), references = refs,
+                        prompt = job.promptBody, model = job.model, api = job.api,
+                        size = Geometry.outputSize(job.size, size), quality = job.quality,
+                        outputFormat = job.outputFormat, outputCompression = job.outputCompression,
+                        timeoutSeconds = container.settings.value.imageTimeoutSeconds,
+                    )
+                    val result = container.editor.edit(endpoint, request)
+                    val image = BitmapFactory.decodeByteArray(result.bytes, 0, result.bytes.size)
+                        ?: throw IOException("Cannot decode edit for frame $index")
+                    try {
+                        val scale = minOf(1.0, 640.0 / maxOf(size.width, size.height))
+                        val w = ((size.width * scale / 2).roundToInt() * 2).coerceAtLeast(2)
+                        val h = ((size.height * scale / 2).roundToInt() * 2).coerceAtLeast(2)
+                        val scaled = Bitmap.createScaledBitmap(image, w, h, true)
+                        try {
+                            JsonFiles.writeBytesAtomic(cached, Images.jpeg(scaled, 90))
+                            encoder.encodeImage(scaled)
+                        } finally { if (scaled !== image) scaled.recycle() }
+                    } finally { image.recycle() }
                 }
                 encoder.finish()
             }

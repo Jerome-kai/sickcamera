@@ -1,5 +1,6 @@
 package io.github.jeromekai.latent.video
 
+import android.content.Context
 import android.util.Range
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
@@ -30,13 +31,52 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jeromekai.latent.AppContainer
 import io.github.jeromekai.latent.camera.cameraProvider
 import io.github.jeromekai.latent.core.gallery.Gallery
+import io.github.jeromekai.latent.core.queue.GenerationJob
 import io.github.jeromekai.latent.data.PhoneGallery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDateTime
+
+private fun finishRecording(
+    container: AppContainer,
+    context: Context,
+    partial: File,
+    file: File,
+    job: GenerationJob?,
+    event: VideoRecordEvent.Finalize,
+): String {
+    // CameraX may report an error even after writing a playable MP4.
+    if (partial.length() == 0L || (event.hasError() && !hasVideoSample(partial))) {
+        partial.delete()
+        return "Recording failed (${event.error})"
+    }
+    if (!partial.renameTo(file)) return "Could not publish video. Recording kept in app storage."
+    container.onGalleryChanged()
+
+    // Rotation can deactivate the source during a normal stop. Other interruptions
+    // should preserve the original without starting a new billable edit.
+    if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
+        return "Recording interrupted. Recovered clip saved in Videos."
+    }
+    if (job != null) {
+        return try {
+            container.jobs.save(job)
+            container.refreshQueue()
+            container.scheduler.schedule(job.id)
+            "Original saved. AI video queued."
+        } catch (e: Exception) {
+            "Original saved. Could not queue AI video."
+        }
+    }
+    if (container.settings.value.saveToPhoneGallery && PhoneGallery.saveToVideos(context, file) == null) {
+        return "Saved in Videos. Could not copy to phone gallery."
+    }
+    return "Video saved"
+}
 
 @Composable
 internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
@@ -50,6 +90,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
     var fps by rememberSaveable { mutableIntStateOf(30) }
     var ai by rememberSaveable { mutableStateOf(false) }
     var recording by remember { mutableStateOf<Recording?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var ready by remember(fps) { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var showClips by remember { mutableStateOf(false) }
@@ -99,32 +140,20 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
             recording = recorder.prepareRecording(context, options)
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     if (event is VideoRecordEvent.Finalize) {
+                        // Finalization may outlive this screen after rotation or navigation.
+                        saving = true
                         recording = null
-                        if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
-                            partial.delete()
-                            message = "Recording failed (${event.error})"
-                        } else if (partial.length() == 0L || !partial.renameTo(file)) {
-                            partial.delete()
-                            message = "Could not save video"
-                        } else {
-                            container.onGalleryChanged()
-                            message = if (job == null) "Video saved" else "Original saved. AI video queued."
-                            if (job == null && container.settings.value.saveToPhoneGallery) {
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    PhoneGallery.saveToVideos(context.applicationContext, file)
+                        CoroutineScope(Dispatchers.Main.immediate).launch {
+                            try {
+                                message = withContext(Dispatchers.IO) {
+                                    finishRecording(container, context.applicationContext, partial, file, job, event)
                                 }
-                            }
-                            if (job != null) {
-                                // Finalization may follow a rotation or navigation away from this screen.
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    try {
-                                        container.jobs.save(job)
-                                        container.refreshQueue()
-                                        container.scheduler.schedule(job.id)
-                                    } catch (e: Exception) {
-                                        container.session.say("Original saved. Could not queue AI video.", isError = true)
-                                    }
-                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                message = if (file.isFile) "Video saved in Videos." else "Could not save video."
+                            } finally {
+                                saving = false
                             }
                         }
                     }
@@ -138,7 +167,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Button(onClick = onBack, enabled = recording == null) { Text("Photo") }
-            Button(onClick = { showClips = true }, enabled = recording == null) { Text("Videos") }
+            Button(onClick = { showClips = true }, enabled = recording == null && !saving) { Text("Videos") }
         }
         Surface(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = Color.Black.copy(alpha = 0.8f)) {
             Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -155,7 +184,9 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
                         val rates = listOf(24, 25, 30, 50, 60)
                         fps = rates[(rates.indexOf(fps) + 1) % rates.size]
                     }, enabled = recording == null) { Text("$fps FPS") }
-                    Button(onClick = { record() }, enabled = ready) { Text(if (recording == null) "Record" else "Stop") }
+                    Button(onClick = { record() }, enabled = ready && !saving) {
+                        Text(if (saving) "Saving…" else if (recording == null) "Record" else "Stop")
+                    }
                 }
             }
         }

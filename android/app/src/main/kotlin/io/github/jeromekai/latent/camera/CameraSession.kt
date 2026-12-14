@@ -121,10 +121,13 @@ class CameraSession(private val container: AppContainer) {
             try {
                 val saved = container.gallery.saveOriginal(photo)
                 container.onGenerationComplete()
-                if (container.settings.value.saveToPhoneGallery) {
-                    io.github.jeromekai.latent.data.PhoneGallery.saveToPictures(context, saved)
+                if (container.settings.value.saveToPhoneGallery &&
+                    io.github.jeromekai.latent.data.PhoneGallery.saveToPictures(context, saved) == null
+                ) {
+                    say("Photo saved in Album. Could not copy to phone gallery.", isError = true)
+                } else {
+                    say("Direct photo saved")
                 }
-                say("Direct photo saved")
             } catch (e: Exception) {
                 say("Could not save the direct photo: ${e.localizedMessage}", isError = true)
             }
