@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Lock
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import av
 from PIL import Image
@@ -58,6 +58,7 @@ class VideoTests(unittest.TestCase):
         controller.get_status_snapshot = lambda: {"mode": controller.state.mode}
         controller.magic_mode_active = controller.sleep_active = False
         controller.camera_access_lock = Lock()
+        controller.video_write_lock = Lock()
         controller.frame_rate = 15
         controller.video_ai = False
         controller.video_fps = 30
@@ -86,6 +87,7 @@ class VideoTests(unittest.TestCase):
         controller.get_status_snapshot = lambda: {"mode": controller.state.mode}
         controller.sleep_active = controller.magic_mode_active = False
         controller.camera_access_lock = Lock()
+        controller.video_write_lock = Lock()
         controller.frame_rate, controller.video_fps = 20, 24
         controller.video_recorder = None
         controller.video_ai = False
@@ -111,6 +113,23 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(payload["prompt_body"], "Oil paint")
         self.assertTrue((self.root / payload["capture_path"]).is_file())
         self.assertTrue(payload["generated_path"].endswith("-ai.mp4"))
+
+    def test_stalled_sensor_restart_saves_playable_original(self):
+        controller = ImageGenCamController.__new__(ImageGenCamController)
+        controller.camera_access_lock = Lock()
+        controller.video_write_lock = Lock()
+        controller._show_text_screen = Mock()
+        recorder = VideoRecorder(self.root, self.image.size, 24)
+        controller.video_recorder = recorder
+        recorder.write(self.image, 0)
+        recorder.write(self.image, 1 / 24)
+        with controller.camera_access_lock, patch("imagegencam.controller.os._exit") as restart, \
+                patch("imagegencam.controller.logging.shutdown"):
+            controller._fail_fast_camera_restart("sensor stalled")
+        restart.assert_called_once_with(1)
+        self.assertIsNone(controller.video_recorder)
+        with av.open(str(recorder.path)) as clip:
+            self.assertEqual(len(list(clip.decode(video=0))), 2)
 
     def test_usb_camera_rejects_low_device_rate_and_accepts_ntsc(self):
         camera = UsbCamera()

@@ -277,6 +277,7 @@ class ImageGenCamController:
         self.latest_frame_lock = Lock()
         self.display_lock = Lock()
         self.camera_access_lock = Lock()
+        self.video_write_lock = Lock()
         self.direct_photo = False
         self.video_ai = False
         self.video_recipe = None
@@ -698,24 +699,27 @@ class ImageGenCamController:
 
     def _finish_video(self, *, save: bool = True) -> None:
         """Called with camera_access_lock held."""
-        recorder = self.video_recorder
-        self.video_recorder = None
         try:
-            if recorder:
-                recorder.close(save=save)
-                if save:
-                    self.video_message = "Saved to phone gallery"
-                    if self.video_recipe:
-                        output = recorder.path.with_stem(recorder.path.stem + "-ai")
-                        job = GenerationJob(capture_path=recorder.path, generated_path=output,
-                                            **self.video_recipe["prompt"])
-                        try:
-                            self._save_generation_job(job, video=self.video_recipe["settings"])
-                        except Exception:
-                            logger.exception("Could not queue AI video")
-                            self.video_message = "Original saved. AI queue failed."
-                        else:
-                            self.video_message = "Original saved. AI video queued."
+            with self.video_write_lock:
+                recorder = self.video_recorder
+                if recorder:
+                    try:
+                        recorder.close(save=save)
+                    finally:
+                        self.video_recorder = None
+            if recorder and save:
+                self.video_message = "Saved to phone gallery"
+                if self.video_recipe:
+                    output = recorder.path.with_stem(recorder.path.stem + "-ai")
+                    job = GenerationJob(capture_path=recorder.path, generated_path=output,
+                                        **self.video_recipe["prompt"])
+                    try:
+                        self._save_generation_job(job, video=self.video_recipe["settings"])
+                    except Exception:
+                        logger.exception("Could not queue AI video")
+                        self.video_message = "Original saved. AI queue failed."
+                    else:
+                        self.video_message = "Original saved. AI video queued."
         except Exception:
             logger.exception("Could not finalize video")
             self.video_message = "Could not save video"
@@ -780,12 +784,14 @@ class ImageGenCamController:
                     frame_array = frame_array[:, :, [2, 1, 0]]
                 frame = Image.fromarray(frame_array, "RGB")
                 if recorder:
-                    with self.camera_access_lock:
-                        if recorder is self.video_recorder:
-                            try:
+                    try:
+                        with self.video_write_lock:
+                            if recorder is self.video_recorder:
                                 recorder.write(self._apply_camera_rotation(frame), now)
-                            except Exception:
-                                logger.exception("Video recording failed")
+                    except Exception:
+                        logger.exception("Video recording failed")
+                        with self.camera_access_lock:
+                            if recorder is self.video_recorder:
                                 self._finish_video(save=False)
                                 self.video_message = "Recording failed. Check storage."
                 with self.latest_frame_lock:
@@ -1025,7 +1031,9 @@ class ImageGenCamController:
     @staticmethod
     def _retry_delay_seconds(attempts: int) -> float:
         retry_step = max(0, int(attempts) - 1)
-        return min(QUEUE_RETRY_MAX_SECONDS, QUEUE_RETRY_BASE_SECONDS * (2**retry_step))
+        if retry_step >= math.log2(QUEUE_RETRY_MAX_SECONDS / QUEUE_RETRY_BASE_SECONDS):
+            return QUEUE_RETRY_MAX_SECONDS
+        return QUEUE_RETRY_BASE_SECONDS * (2**retry_step)
 
     def _save_generation_job(self, job: GenerationJob, *, video: dict | None = None) -> None:
         created_at = datetime.now().isoformat(timespec="seconds")
@@ -1049,11 +1057,18 @@ class ImageGenCamController:
         self._refresh_pending_jobs_count()
 
     def _load_generation_job(self, payload: dict[str, object]) -> GenerationJob:
-        capture_path = self._project_path_from_stored_path(str(payload.get("capture_path") or ""))
-        generated_path = self._project_path_from_stored_path(str(payload.get("generated_path") or ""))
+        if not payload.get("capture_path") or not payload.get("generated_path"):
+            raise ValueError("Queued job is missing a media path")
+        capture_path = self._project_path_from_stored_path(str(payload["capture_path"]))
+        generated_path = self._project_path_from_stored_path(str(payload["generated_path"]))
+        references = payload.get("reference_paths")
+        if references is None:
+            references = []
+        if not isinstance(references, list):
+            raise ValueError("Invalid reference list in queued job")
         reference_paths = tuple(
             self._project_path_from_stored_path(str(path))
-            for path in payload.get("reference_paths", [])
+            for path in references
             if str(path).strip()
         )
         return GenerationJob(
@@ -1075,10 +1090,9 @@ class ImageGenCamController:
     ) -> None:
         """Stop retrying, but keep the record so nothing vanishes silently."""
         self.failed_jobs_root.mkdir(parents=True, exist_ok=True)
-        try:
-            write_json_atomic(self.failed_jobs_root / f"{job_id}.json", payload)
-        except OSError:
-            logger.exception("Could not record the abandoned job %s", job_id)
+        # The worker backs off on a storage failure. Keep the only copy until
+        # the failed-job record is safely on disk.
+        write_json_atomic(self.failed_jobs_root / f"{job_id}.json", payload)
         self.generation_job_store.delete_entry(job_id)
         self._refresh_pending_jobs_count()
         logger.error(
@@ -1092,7 +1106,10 @@ class ImageGenCamController:
         self, job_id: str, payload: dict[str, object], error: Exception
     ) -> bool:
         """Queue another attempt. Returns False once the camera has given up."""
-        attempts = int(payload.get("attempts") or 0) + 1
+        try:
+            attempts = max(0, int(payload.get("attempts") or 0)) + 1
+        except (TypeError, ValueError, OverflowError):
+            attempts = 1
         updated_at = datetime.now()
         payload.update(
             {
@@ -1465,6 +1482,18 @@ class ImageGenCamController:
 
     def _fail_fast_camera_restart(self, message: str) -> None:
         logger.error("Fail-fast restart: %s", message)
+        # A stuck USB read can own camera_access_lock indefinitely. Only wait
+        # for the encoder, and salvage the original without touching the sensor.
+        if self.video_recorder and self.video_write_lock.acquire(timeout=0.5):
+            try:
+                recorder = self.video_recorder
+                self.video_recorder = None
+                if recorder:
+                    recorder.close(save=recorder.last_pts >= 0)
+            except Exception:
+                logger.exception("Could not finalize interrupted recording")
+            finally:
+                self.video_write_lock.release()
         try:
             self._show_text_screen("Camera stalled", "Restarting service...")
         except Exception:
@@ -3408,10 +3437,9 @@ class ImageGenCamController:
                 continue
 
             job_id, payload = due_entry
-            job = self._load_generation_job(payload)
-
             started_at = time.monotonic()
             try:
+                job = self._load_generation_job(payload)
                 if video := payload.get("video"):
                     editor = copy(self.image_editor)
                     editor.model, editor.api_mode = video["model"], video["api"]

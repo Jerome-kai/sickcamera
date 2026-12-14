@@ -23,8 +23,11 @@ class PersistentJobStore:
         if not raw:
             return datetime.min
         try:
-            return datetime.fromisoformat(raw)
-        except ValueError:
+            timestamp = datetime.fromisoformat(raw)
+            if timestamp.tzinfo is not None:
+                return timestamp.astimezone().replace(tzinfo=None)
+            return timestamp
+        except (ValueError, OverflowError, OSError):
             return datetime.min
 
     @staticmethod
@@ -64,7 +67,7 @@ class PersistentJobStore:
             return sum(1 for _ in self.path.glob("*.json"))
 
     def next_due_entry(self, now: datetime | None = None) -> tuple[str, dict[str, object]] | None:
-        current = now or datetime.now()
+        current = self._sort_timestamp(now) if now else datetime.now()
         candidates: list[tuple[datetime, datetime, str, dict[str, object]]] = []
         with self._lock:
             for path in self.path.glob("*.json"):
@@ -74,7 +77,7 @@ class PersistentJobStore:
                     continue
                 if not isinstance(loaded, dict):
                     continue
-                job_id = str(loaded.get("id") or path.stem).strip() or path.stem
+                job_id = path.stem
                 due_at = self._sort_timestamp(loaded.get("next_attempt_at"))
                 created_at = self._sort_timestamp(loaded.get("created_at"))
                 if due_at <= current:

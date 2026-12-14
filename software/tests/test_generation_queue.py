@@ -5,12 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from threading import Lock
+from unittest.mock import Mock, patch
 
 import io
 
 from PIL import Image
 
-from imagegencam.controller import QUEUE_MAX_ATTEMPTS, ImageGenCamController
+from imagegencam.controller import QUEUE_MAX_ATTEMPTS, ImageGenCamController, RuntimeState
 from imagegencam.openai_client import OpenAIImageEditor
 from imagegencam.job_store import PersistentJobStore
 
@@ -74,6 +75,40 @@ class GenerationRetryCapTests(unittest.TestCase):
             saved = json.loads(recorded.read_text(encoding="utf-8"))
             self.assertEqual(saved["last_error"], "refused")
             self.assertEqual(saved["attempts"], QUEUE_MAX_ATTEMPTS)
+
+    def test_archive_failure_preserves_pending_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = _QueueStub(Path(tmp))
+            payload = {"attempts": QUEUE_MAX_ATTEMPTS - 1}
+            stub.generation_job_store.save_entry("last", payload)
+            with patch("imagegencam.controller.write_json_atomic", side_effect=OSError("full")):
+                with self.assertRaises(OSError):
+                    _reschedule(stub, "last", payload, RuntimeError("failed"))
+            self.assertIsNotNone(stub.generation_job_store.load_entry("last"))
+
+    def test_bad_record_does_not_block_the_next_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            camera = ImageGenCamController.__new__(ImageGenCamController)
+            camera.project_root = Path(tmp)
+            camera.state_lock = Lock()
+            camera.state = RuntimeState()
+            camera.running = True
+            camera.image_editor = Mock()
+            store = camera.generation_job_store = PersistentJobStore(Path(tmp) / "jobs")
+            job = {"capture_path": "original.mp4", "generated_path": "edited.mp4",
+                   "video": {"fps": 30, "model": "test", "api": "chat"}}
+            store.save_entry("bad", dict(job, reference_paths=3, attempts="broken"))
+            store.save_entry("good", dict(job, next_attempt_at="2000-01-01T00:00:00+00:00"))
+
+            def finish(*args):
+                camera.running = False
+
+            with patch("imagegencam.controller.edit_clip", side_effect=finish) as edit, \
+                    patch("imagegencam.controller.time.sleep", side_effect=AssertionError("worker stalled")):
+                camera._generation_worker_loop()
+            edit.assert_called_once()
+            self.assertEqual(store.load_entry("bad")["attempts"], 1)
+            self.assertIsNone(store.load_entry("good"))
 
     def test_it_survives_the_whole_backoff_ladder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
