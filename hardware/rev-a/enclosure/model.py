@@ -6,6 +6,7 @@ STEP uses installed coordinates. STLs have the intended print face at Z=0.
 from pathlib import Path
 import math
 import sys
+from tempfile import TemporaryDirectory
 
 import cadquery as cq
 
@@ -17,7 +18,8 @@ CAM_X, CAM_Y = 114, 45
 PI_X, PI_Y = 46, 45
 PI_PITCH = (54, 47)  # nominal centre spacing, diagonally slotted for adjustment
 LENS_OFFSET = (0, 0)  # optical axis relative to camera mounting pattern
-CAM_PITCH_RANGE = (18, 30)  # square corner pattern, M2 screws
+CAM_PITCH_RANGE = (18, 30)  # use equal values for a fixed square M2 pattern
+CAM_SLOT_CLEARANCE = 0.8  # minimum material around each slot in mm
 CORNERS = [(x, y) for x in (7, WIDTH - 7) for y in (7, HEIGHT - 7)]
 LCD_HOLES = [(LCD_X + x, LCD_Y + y) for x in (3, 95) for y in (3, 52.5)]
 CARRIER_HOLES = [(CARRIER_X + x, CARRIER_Y + y) for x in (4, 44) for y in (4, 72)]
@@ -38,6 +40,8 @@ def cylinder(x, y, z, diameter, length):
 
 
 def slot(x, y, z, dx, dy, diameter, thickness):
+    if dx == 0 and dy == 0:
+        return cylinder(x, y, z, diameter, thickness)
     length = math.hypot(dx, dy) + diameter
     angle = math.degrees(math.atan2(dy, dx))
     return (cq.Workplane('XY', origin=(x, y, z)).slot2D(length, diameter, angle)
@@ -115,11 +119,19 @@ def build_camera_plate():
     plate = holes(plate, CAM_FEET, 6, 3.4, 6)
     plate = plate.cut(cylinder(CAM_X, CAM_Y, 6, 20, 6))
     lo, hi = (distance/2 for distance in CAM_PITCH_RANGE)
+    if not 0 < lo <= hi:
+        raise ValueError("Camera pitch range must be positive and ordered")
+    clearance_diameter = 2.6 + 2 * CAM_SLOT_CLEARANCE
     for sign_x in (-1, 1):
         for sign_y in (-1, 1):
             x = CAM_X - LENS_OFFSET[0] + sign_x*(lo+hi)/2
             y = CAM_Y - LENS_OFFSET[1] + sign_y*(lo+hi)/2
-            plate = plate.cut(slot(x, y, 6, sign_x*(hi-lo), sign_y*(hi-lo), 2.6, 6))
+            cut = slot(x, y, 6, sign_x*(hi-lo), sign_y*(hi-lo), 2.6, 6)
+            # Leave material around the slot, including the lens and screw holes.
+            clearance = slot(x, y, 8, sign_x*(hi-lo), sign_y*(hi-lo), clearance_diameter, 1)
+            if clearance.val().cut(plate.val()).Volume() > .001:
+                raise ValueError(f"Camera slot needs {CAM_SLOT_CLEARANCE} mm clearance. Check lens offset and pitch range.")
+            plate = plate.cut(cut)
     return plate
 
 
@@ -142,7 +154,7 @@ def reference_parts():
         'REF-carrier-outline': (carrier, '#2F6B57'),
         'REF-J1-ribbon-socket': (block(CARRIER_X+8.1, CARRIER_Y+6.7, 44.4, 9.3, 41.1, 8.8), '#404650'),
         'REF-Pi-board-envelope': (block(PI_X-30, PI_Y-26.5, 14.5, 60, 53, 1.6), '#35726B'),
-        'REF-UVC-board-example': (block(CAM_X-16, CAM_Y-16, 13, 32, 32, 1.6), '#426C52'),
+        'REF-UVC-board-example': (block(CAM_X-LENS_OFFSET[0]-16, CAM_Y-LENS_OFFSET[1]-16, 13, 32, 32, 1.6), '#426C52'),
         'REF-UVC-lens-example': (cylinder(CAM_X, CAM_Y, 2, 14, 11), '#353B43'),
     }
     shutter = block(141.1, HEIGHT-9, 19.1, 13.8, 9, 13.8)
@@ -163,22 +175,32 @@ def export(out):
     assembly = cq.Assembly(name='Sickcamera-Rev-A')
     colors = {'body': '#344251', 'rear-cover': '#54716F', 'pi-tray': '#CB9462', 'camera-plate': '#CB9462'}
     for name, part in parts.items():
-        assert len(part.solids().vals()) == 1 and part.val().isValid(), name
+        if len(part.solids().vals()) != 1 or not part.val().isValid():
+            raise ValueError(f"Invalid printed solid: {name}")
         assembly.add(part, name=name, color=cq.Color(colors[name]))
-        if name == 'rear-cover':
-            part = part.rotate((0, 0, 0), (1, 0, 0), 180)
-        box = part.val().BoundingBox()
-        printable = part.translate((-box.xmin, -box.ymin, -box.zmin))
-        cq.exporters.export(printable, str(out / (name+'.stl')), tolerance=.04, angularTolerance=.1)
     names = list(parts)
     for i, name in enumerate(names):
         for other in names[i+1:]:
-            assert parts[name].val().intersect(parts[other].val()).Volume() < .001, (name, other)
+            if parts[name].val().intersect(parts[other].val()).Volume() >= .001:
+                raise ValueError(f"Overlap between {name} and {other}")
     for name, (reference, color) in reference_parts().items():
         for printed, part in parts.items():
-            assert part.val().intersect(reference.val()).Volume() < .001, (printed, name)
+            if part.val().intersect(reference.val()).Volume() >= .001:
+                raise ValueError(f"Overlap between {printed} and {name}")
         assembly.add(reference, name=name, color=cq.Color(color))
-    assembly.export(str(out/'Sickcamera-Rev-A.step'))
+
+    # Keep previous files usable if a fit check or any exporter fails.
+    with TemporaryDirectory(dir=out) as staging:
+        stage = Path(staging)
+        for name, part in parts.items():
+            if name == 'rear-cover':
+                part = part.rotate((0, 0, 0), (1, 0, 0), 180)
+            box = part.val().BoundingBox()
+            printable = part.translate((-box.xmin, -box.ymin, -box.zmin))
+            cq.exporters.export(printable, str(stage / (name+'.stl')), tolerance=.04, angularTolerance=.1)
+        assembly.export(str(stage/'Sickcamera-Rev-A.step'))
+        for exported in stage.iterdir():
+            exported.replace(out / exported.name)
 
 
 if __name__ == '__main__':
