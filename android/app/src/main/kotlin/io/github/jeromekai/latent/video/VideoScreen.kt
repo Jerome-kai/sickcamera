@@ -1,7 +1,10 @@
 package io.github.jeromekai.latent.video
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.widget.Toast
 import android.util.Range
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -90,6 +93,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
     var fps by rememberSaveable { mutableIntStateOf(30) }
     var ai by rememberSaveable { mutableStateOf(false) }
     var recording by remember { mutableStateOf<Recording?>(null) }
+    var progress by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var ready by remember(fps) { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -137,8 +141,20 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
             val job = if (ai) videoJob(container, file) else null
             capture.targetRotation = previewView.display.rotation
             val options = FileOutputOptions.Builder(partial).build()
+            var lastSecond = -1L
+            message = ""
+            progress = ""
             recording = recorder.prepareRecording(context, options)
                 .start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Status) {
+                        val stats = event.recordingStats
+                        val seconds = stats.recordedDurationNanos / 1_000_000_000L
+                        if (seconds != lastSecond) {
+                            lastSecond = seconds
+                            val size = Formatter.formatShortFileSize(context, stats.numBytesRecorded)
+                            progress = "REC  %02d:%02d  ·  %s".format(seconds / 60, seconds % 60, size)
+                        }
+                    }
                     if (event is VideoRecordEvent.Finalize) {
                         // Finalization may outlive this screen after rotation or navigation.
                         saving = true
@@ -175,7 +191,8 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
                     val title = session.magic?.title.takeIf { session.magicActive } ?: container.selectedPrompt().title
                     Text("$title · ${container.selectedModel().label}\nOne billable image edit per frame", color = Color.White)
                 }
-                if (message.isNotEmpty()) Text(message, color = Color.White)
+                if (recording != null) Text(progress, color = Color.White)
+                else if (message.isNotEmpty()) Text(message, color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { ai = !ai; message = "" }, enabled = recording == null) {
                         Text(if (ai) "AI video" else "Direct video")
@@ -194,15 +211,28 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
     if (showClips) {
         val clips by produceState(emptyList<File>(), version) {
             value = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                directory.listFiles { f -> f.extension == "mp4" }.orEmpty().sortedByDescending { it.name }
+                directory.listFiles { f -> f.isFile && f.extension == "mp4" }.orEmpty().sortedByDescending { it.name }
             }
         }
         AlertDialog(onDismissRequest = { showClips = false }, title = { Text("Videos") }, text = {
             if (clips.isEmpty()) Text("No videos yet.")
             else LazyColumn { items(clips) { file ->
-                TextButton(onClick = {
-                    PhoneGallery.shareIntent(context, listOf(file))?.let(context::startActivity)
-                }) { Text("Share ${file.name}") }
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(file.name, style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(Formatter.formatShortFileSize(context, file.length()), Modifier.weight(1f))
+                        TextButton(onClick = {
+                            try {
+                                context.startActivity(PhoneGallery.playVideoIntent(context, file))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, "No video player available", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("Play") }
+                        TextButton(onClick = {
+                            PhoneGallery.shareIntent(context, listOf(file))?.let(context::startActivity)
+                        }) { Text("Share") }
+                    }
+                }
             } }
         }, confirmButton = { TextButton(onClick = { showClips = false }) { Text("Done") } })
     }

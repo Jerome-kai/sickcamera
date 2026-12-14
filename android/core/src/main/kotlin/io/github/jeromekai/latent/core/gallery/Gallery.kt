@@ -41,6 +41,8 @@ class Gallery(val root: File) {
         fun isImageFile(file: File): Boolean =
             file.isFile && !file.name.startsWith(".") && file.extension.lowercase() in IMAGE_EXTENSIONS
 
+        fun isDirectPhoto(file: File): Boolean = file.name.endsWith("-original.jpg", ignoreCase = true)
+
         /** The camera's media ids: %Y%m%d-%H%M%S-%f, microseconds included. */
         fun mediaId(now: LocalDateTime): String = now.format(ID_FORMAT)
 

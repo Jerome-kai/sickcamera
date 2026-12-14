@@ -107,6 +107,10 @@ object PhoneGallery {
     private fun contentUri(context: Context, file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 
+    fun playVideoIntent(context: Context, file: File): Intent =
+        Intent(Intent.ACTION_VIEW).setDataAndType(contentUri(context, file), "video/mp4")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
     fun shareIntent(context: Context, files: List<File>): Intent? {
         if (files.isEmpty()) return null
         val uris = ArrayList(files.map { contentUri(context, it) })

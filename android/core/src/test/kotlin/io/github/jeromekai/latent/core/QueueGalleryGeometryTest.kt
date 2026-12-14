@@ -1,6 +1,7 @@
 package io.github.jeromekai.latent.core
 
 import io.github.jeromekai.latent.core.gallery.Gallery
+import io.github.jeromekai.latent.core.gallery.VideoCache
 import io.github.jeromekai.latent.core.imaging.CropBox
 import io.github.jeromekai.latent.core.imaging.Geometry
 import io.github.jeromekai.latent.core.imaging.PixelSize
@@ -149,11 +150,43 @@ class QueueGalleryGeometryTest {
             val photo = File(tmp.root, "camera-$index.jpg").apply { writeBytes(bytes) }
             gallery.saveOriginal(photo, now).also { saved ->
                 assertFalse(photo.exists())
+                assertTrue(Gallery.isDirectPhoto(saved))
                 assertTrue(saved.readBytes().contentEquals(bytes))
             }
         }
         assertEquals(captures.toSet(), gallery.list().map { it.file }.toSet())
         assertEquals(2, captures.distinct().size)
+    }
+
+    @Test
+    fun cleanupProtectsRetryFramesOriginalsAndRecentFiles() {
+        val root = tmp.root
+        fun create(path: String, days: Int = 9): File = File(root, path).apply {
+            parentFile.mkdirs()
+            writeText("data")
+            setLastModified(System.currentTimeMillis() - days * 86_400_000L)
+        }
+        val old = create("video-edits/20261210-123000-000001/frame-0.jpg")
+        val manual = create("video-edits/20261210-123000-000001/editing.mp4", days = 2)
+        val protected = listOf(
+            create("videos/direct.mp4"), create("videos/interrupted.part"),
+            create("video-edits/20261210-123000-000001/frame-1.jpg", days = 0),
+            create("video-edits/20261210-123000-000001/other.jpg"),
+            create("video-edits/20261210-123000-000002/frame-0.jpg"),
+            create("queue/20261210-123000-000002.json"),
+            create("video-edits/20261210-123000-000003/frame-0.jpg"),
+            create("queue/20261210-123000-000003.json.corrupt"),
+        )
+        java.nio.file.Files.createSymbolicLink(File(old.parentFile, "frame-9.jpg").toPath(), protected.first().toPath())
+        assertEquals(VideoCache.Result(2, 8, 0), VideoCache.scan(root))
+        assertTrue(old.exists())
+        assertEquals(1, VideoCache.scan(root, clear = true, automatic = true).files)
+        assertFalse(old.exists())
+        assertTrue(manual.exists())
+        assertEquals(4L, VideoCache.scan(root, clear = true).bytes)
+        assertFalse(manual.exists())
+        assertEquals(0, VideoCache.scan(root, clear = true).files)
+        assertTrue(protected.all { it.isFile })
     }
 
     @Test

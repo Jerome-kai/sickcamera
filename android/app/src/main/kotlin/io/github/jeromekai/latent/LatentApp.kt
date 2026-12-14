@@ -3,6 +3,7 @@ package io.github.jeromekai.latent
 import android.app.Application
 import android.content.Context
 import io.github.jeromekai.latent.crash.CrashReporter
+import io.github.jeromekai.latent.core.gallery.VideoCache
 import io.github.jeromekai.latent.work.Notifications
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ class LatentApp : Application() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             container.refreshQueue()
             container.scheduler.resumePending()
+            VideoCache.scan(container.root, clear = true, automatic = true)
         }
     }
 }

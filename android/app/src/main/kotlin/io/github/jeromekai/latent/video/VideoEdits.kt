@@ -66,16 +66,18 @@ internal fun hasVideoSample(source: File): Boolean {
     }
 }
 
-private fun sampleTimes(source: File): List<Long> {
+private fun countFrames(source: File, timestamps: MutableList<Long>?): Int {
     val extractor = MediaExtractor()
     try {
         extractor.selectVideoTrack(source)
-        return buildList {
-            while (extractor.sampleTime >= 0) {
-                add(extractor.sampleTime)
-                if (!extractor.advance()) break
-            }
-        }.sorted()
+        var count = 0
+        while (extractor.sampleTime >= 0) {
+            timestamps?.add(extractor.sampleTime)
+            count++
+            if (!extractor.advance()) break
+        }
+        timestamps?.sort()
+        return count
     } finally {
         extractor.release()
     }
@@ -89,8 +91,10 @@ internal suspend fun editVideo(container: AppContainer, job: GenerationJob, sour
             return@withContext
         }
         cache.mkdirs()
-        val times = sampleTimes(source)
-        if (times.isEmpty()) throw IOException("Video has no frames.")
+        // Android 9+ decodes by index. Only older phones need a timestamp per frame.
+        val timestamps = if (Build.VERSION.SDK_INT < 28) mutableListOf<Long>() else null
+        val frameCount = countFrames(source, timestamps)
+        if (frameCount == 0) throw IOException("Video has no frames.")
         val endpoint = container.endpoint()
         val refs = job.referencePaths.mapNotNull(container.gallery::resolve).filter(File::isFile).map {
             ImageInput(it.readBytes(), it.name, PhoneGallery.mimeTypeOf(it))
@@ -102,11 +106,11 @@ internal suspend fun editVideo(container: AppContainer, job: GenerationJob, sour
             val durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toInt().coerceAtLeast(1)
             // JCodec accumulates timestamps in an Int. Keep the denominator bounded
             // even when the frame count and millisecond duration are coprime.
-            val milliFps = (times.size * 1_000_000.0 / durationMs).roundToInt().coerceAtLeast(1)
+            val milliFps = (frameCount * 1_000_000.0 / durationMs).roundToInt().coerceAtLeast(1)
             val rate = Rational.reduce(milliFps, 1000)
             NIOUtils.writableChannel(partial).use { channel ->
                 val encoder = AndroidSequenceEncoder(channel, rate)
-                for ((index, pts) in times.withIndex()) {
+                for (index in 0 until frameCount) {
                     ensureActive()
                     val cached = File(cache, "frame-$index.jpg")
                     if (cached.isFile) {
@@ -119,7 +123,7 @@ internal suspend fun editVideo(container: AppContainer, job: GenerationJob, sour
                         if (!cached.delete()) throw IOException("Cannot replace cached frame $index")
                     }
                     val frame = if (Build.VERSION.SDK_INT >= 28) reader.getFrameAtIndex(index)
-                        else reader.getFrameAtTime(pts, MediaMetadataRetriever.OPTION_CLOSEST)
+                        else reader.getFrameAtTime(checkNotNull(timestamps)[index], MediaMetadataRetriever.OPTION_CLOSEST)
                     if (frame == null) throw IOException("Cannot decode video frame $index")
                     val size = PixelSize(frame.width, frame.height)
                     val input = try { Images.jpeg(frame, 90) } finally { frame.recycle() }

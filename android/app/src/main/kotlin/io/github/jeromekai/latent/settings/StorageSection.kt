@@ -41,6 +41,7 @@ import io.github.jeromekai.latent.AppContainer
 import io.github.jeromekai.latent.container
 import io.github.jeromekai.latent.core.gallery.Gallery
 import io.github.jeromekai.latent.core.gallery.GalleryItem
+import io.github.jeromekai.latent.core.gallery.VideoCache
 import io.github.jeromekai.latent.ui.GlassCard
 import io.github.jeromekai.latent.ui.SectionTitle
 import kotlinx.coroutines.CancellationException
@@ -86,6 +87,9 @@ private class FinishedPlan(
 )
 
 private class StorageUsage(
+    val directBytes: Long,
+    val videoBytes: Long,
+    val cache: VideoCache.Result,
     val finishedCount: Int,
     val finishedBytes: Long,
     val originalsCount: Int,
@@ -182,7 +186,7 @@ private fun planFinished(gallery: Gallery, items: List<GalleryItem>, queued: Set
     var removeBytes = 0L
     var keptQueued = 0
     for (item in items) {
-        if (item.modifiedMillis >= cutoff) continue
+        if (Gallery.isDirectPhoto(item.file) || item.modifiedMillis >= cutoff) continue
         if (item.file.canonicalFile.path in queued) {
             keptQueued++
             continue
@@ -195,12 +199,16 @@ private fun planFinished(gallery: Gallery, items: List<GalleryItem>, queued: Set
 
 private fun measure(container: AppContainer, activeRecipePath: String?): StorageUsage {
     val gallery = container.gallery
-    val items = gallery.list()
+    val (direct, items) = gallery.list().partition { Gallery.isDirectPhoto(it.file) }
     val queued = queuedPaths(container)
     val originals = planOriginals(container, activeRecipePath)
     return StorageUsage(
+        directBytes = direct.sumOf { weigh(gallery, it) },
+        videoBytes = File(container.root, "videos").listFiles().orEmpty()
+            .filter { it.isFile && it.extension == "mp4" }.sumOf { it.length() },
+        cache = VideoCache.scan(container.root),
         finishedCount = items.size,
-        finishedBytes = dirBytes(gallery.generatedDir),
+        finishedBytes = items.sumOf { weigh(gallery, it) },
         originalsCount = originals.remove.size + originals.kept,
         originalsBytes = dirBytes(gallery.capturesDir),
         referencesBytes = dirBytes(gallery.referencesDir),
@@ -366,6 +374,26 @@ fun StorageSection() {
     }
     val usage = (measured as? StorageMeasure.Ready)?.usage
 
+    fun clearVideoCache() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { VideoCache.scan(container.root, clear = true) }
+                outcome = "Cleared ${sizeText(context, result.bytes)}." +
+                    if (result.errors > 0) " Some files could not be accessed." else ""
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not clear video cache", error)
+                outcome = "The video cache could not be cleared."
+            } finally {
+                busy = false
+                refresh++
+            }
+        }
+    }
+
     fun runClear() {
         if (busy) return
         busy = true
@@ -416,6 +444,10 @@ fun StorageSection() {
             StorageMeasure.Failed -> Note("Could not read this app's storage.", top = 0.dp)
             is StorageMeasure.Ready -> {
                 val found = state.usage
+                UsageRow("Videos", sizeText(context, found.videoBytes), "Original recordings and completed AI videos.")
+                Spacer(Modifier.height(14.dp))
+                UsageRow("Direct photos", sizeText(context, found.directBytes), "Manage these originals in Album.")
+                Spacer(Modifier.height(14.dp))
                 UsageRow(
                     label = "Finished photos (${found.finishedCount})",
                     size = sizeText(context, found.finishedBytes),
@@ -454,6 +486,17 @@ fun StorageSection() {
     // ---- getting it back ---------------------------------------------------------------
     SectionTitle("Free up space")
     GlassCard {
+        val cache = usage?.cache
+        Text("Video edit cache", style = MaterialTheme.typography.titleSmall)
+        Note("Abandoned edit files clear on startup after 7 days. Clear files older than 24 hours now. " +
+            "Saved videos and edits waiting for a retry are kept.")
+        if (cache != null && cache.errors > 0) Note("Some files could not be checked.")
+        OutlinedButton(
+            onClick = { clearVideoCache() },
+            enabled = !busy && cache != null && cache.files > 0,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (cache == null) "Clear cache" else "Clear cache · ${sizeText(context, cache.bytes)}") }
+        Spacer(Modifier.height(24.dp))
         val originals = usage?.originals
         Text("Original photos", style = MaterialTheme.typography.titleSmall)
         Note(

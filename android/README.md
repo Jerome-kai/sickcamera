@@ -38,7 +38,13 @@ to switch to **AI video**, then **Record** and **Stop**. Recording is silent.
 AI video sends each captured frame through the selected photo model with the
 same prompt and reference images. A second at 24 FPS can use 24 billable edits.
 The queue retains completed frame edits across retries. Both MP4 files are in
-**Video → Videos**, where you can share the original or the finished AI clip.
+**Video → Videos**. Tap **Play** to open a clip in a phone video player or **Share** to send it.
+During recording the camera shows elapsed time and estimated file size.
+
+**Settings → Storage** shows video and Direct photo usage separately. **Clear cache** removes
+abandoned AI video work files older than 24 hours. Startup automatically clears those older
+than seven days. Queued and failed jobs retain their frames for retries. Direct photos stay
+in Album when clearing old AI results.
 
 ## Using it
 
