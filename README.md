@@ -113,7 +113,7 @@ on the display. Both Direct modes work offline without an API key.
 
 From the photo viewfinder, press **Down** for video mode. Use **Up / Down** to
 choose **24, 25, 30, 50, or 60 FPS**, then tap **Shutter** to start recording.
-The red **REC** indicator stays on until you tap **Shutter** again. Press
+The red **REC** indicator stays on until you tap **Shutter** again. The display shows elapsed time and the approximate encoded size. Press
 **Album** after stopping to return to photos. The phone remote uses the same buttons.
 
 In video mode, **Prompt** toggles AI editing. Choose the photo prompt and model before entering video mode. After you stop recording, the camera keeps the original and queues one image edit per captured frame with that prompt. A one-second 24 FPS clip can use 24 billable edits. The finished `-ai.mp4` appears beside the original in Video downloads.
@@ -124,6 +124,13 @@ configured camera preview resolution and records independently of the display
 refresh rate. Available frame rates depend on the camera at that resolution,
 and actual capture speed also depends on lighting and encoder performance.
 Existing installs need the new `av>=12` dependency in the camera app’s Python environment.
+
+### Storage
+
+Open **About → Clear cache** in the phone web app to see how much space can be
+reclaimed from thumbnails and abandoned AI video work files older than 24 hours.
+The camera automatically clears those files after seven days at startup.
+Saved photos, clips, and frames belonging to queued or failed edits are kept.
 
 ### Controls
 

@@ -795,8 +795,11 @@ class ImageGenCamController:
                                 self._finish_video(save=False)
                                 self.video_message = "Recording failed. Check storage."
                 with self.latest_frame_lock:
-                    self.latest_preview_frame = frame
-                    self.latest_preview_frame_id += 1
+                    if not self.sleep_active:
+                        self.latest_preview_frame = frame
+                        self.latest_preview_frame_id += 1
+                # A sleeping capture thread otherwise retains its last full buffers.
+                del frame_array, frame
             except Exception as exc:
                 self.camera_failure = f"Camera stream failed: {exc}"
                 logger.exception("Camera capture loop failed")
@@ -2212,7 +2215,8 @@ class ImageGenCamController:
         if video:
             base = base.copy()
             draw = ImageDraw.Draw(base)
-            recording = self.video_recorder is not None
+            recorder = self.video_recorder
+            recording = recorder is not None
             label = f"{'REC' if recording else 'Video'}  {self.video_fps} FPS"
             if not self.video_ai:
                 label = "Direct " + label
@@ -2226,7 +2230,8 @@ class ImageGenCamController:
             hint = "Shutter to stop" if recording else "Up/Down: FPS   Prompt: AI   Album: exit"
             draw.rectangle((0, HEIGHT - 40, WIDTH, HEIGHT), fill=(20, 20, 20))
             note = "Shutter: record (1 AI edit/frame)" if self.video_ai else "Shutter: record"
-            draw.text((6, HEIGHT - 38), self.video_message or ("" if recording else note), font=self._load_font(12), fill="white")
+            status = recorder.progress() if recording else self.video_message or note
+            draw.text((6, HEIGHT - 38), status, font=self._load_font(12), fill="white")
             draw.text((6, HEIGHT - 19), hint, font=self._load_font(11), fill="white")
             self._render_to_display(base)
         else:
@@ -3677,6 +3682,13 @@ class ImageGenCamController:
     def _enter_sleep(self) -> None:
         logger.info("Screen sleeping after %.0fs idle", self.sleep_after_seconds)
         self.sleep_active = True
+        self.album_preload_generation += 1
+        self._invalidate_album_cache()
+        self.capture_feedback_frame = None
+        self.preview_chrome_cache = None
+        with self.latest_frame_lock:
+            self.latest_preview_frame = None
+            self.latest_display_frame = None
         with self.state_lock:
             self.state.mode = "sleep"
             self.state.status_message = "Sleeping"

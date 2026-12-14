@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, unquote
 
 from PIL import Image
 
+from .cache import scan_cache
 from .config import CAMERA_USERNAME_MAX_LENGTH, PROMPT_TITLE_MAX_LENGTH
 
 
@@ -1443,6 +1444,11 @@ def render_page(controller, message: str = "") -> bytes:
         <section class="panel" id="panel-about">
           <div class="section-title"><h3>About</h3></div>
           <div class="details-grid" id="device-details"></div>
+          <h3>Temporary files</h3>
+          <p>Old thumbnails and abandoned video edits clear automatically after 7 days on startup.
+            Clear files older than 24 hours now. Saved media and queued edits are kept.</p>
+          <button class="action" id="clear-cache" type="button" disabled>Clear cache</button>
+          <p class="status" id="cache-status" aria-live="polite"></p>
         </section>
       </section>
 
@@ -1472,6 +1478,7 @@ def render_page(controller, message: str = "") -> bytes:
 
         function formatBytes(bytes) {
           if (!Number.isFinite(bytes)) return "";
+          if (bytes < 1024) return `${bytes} B`;
           if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
           return `${Math.max(1, Math.round(bytes / 1024))} KB`;
         }
@@ -1492,6 +1499,7 @@ def render_page(controller, message: str = "") -> bytes:
             panel.classList.toggle("active", panel.id === `panel-${name}`);
           });
           history.replaceState(null, "", `#${name}`);
+          if (name === "about") updateCache(false);
           // Opening the tab should already show networks; scanning takes seconds.
           if (name === "wifi" && !wifiList.childElementCount) scanWifiNetworks();
         }
@@ -1788,6 +1796,28 @@ def render_page(controller, message: str = "") -> bytes:
             deviceDetailsElement.appendChild(row);
           });
         }
+
+        const clearCache = document.getElementById("clear-cache");
+        const cacheStatus = document.getElementById("cache-status");
+        async function updateCache(clear) {
+          clearCache.disabled = true;
+          cacheStatus.textContent = clear ? "Clearing…" : "Checking…";
+          try {
+            const response = await fetch("/api/cache", clear
+              ? { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"clear":true}' }
+              : { cache: "no-store" });
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            cacheStatus.textContent = clear ? `Freed ${formatBytes(result.bytes)}.`
+              : `${formatBytes(result.bytes)} available to clear.`;
+            if (result.errors) cacheStatus.textContent += " Some files could not be accessed.";
+            clearCache.disabled = clear ? !result.errors : !result.files;
+            if (clear) refreshDeviceDetails().catch(() => {});
+          } catch {
+            cacheStatus.textContent = "Could not check temporary files. Open About to retry.";
+          }
+        }
+        clearCache.addEventListener("click", () => updateCache(true));
 
         async function refreshDeviceDetails() {
           const response = await fetch("/api/device-details", { cache: "no-store" });
@@ -2333,7 +2363,15 @@ def build_handler(controller):
                 if thumb_path is None:
                     self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
                     return
-                body = thumb_path.read_bytes()
+                try:
+                    body = thumb_path.read_bytes()
+                except FileNotFoundError:
+                    # Cleanup can evict a thumbnail between lookup and read.
+                    thumb_path = get_or_create_thumbnail(controller, relative_path)
+                    if thumb_path is None:
+                        self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
+                        return
+                    body = thumb_path.read_bytes()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Cache-Control", "public, max-age=86400")
@@ -2434,6 +2472,9 @@ def build_handler(controller):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if request_path == "/api/cache":
+                self._send_json(scan_cache(controller.project_root))
+                return
             if request_path == "/api/device-details":
                 body = json.dumps(build_device_details(controller)).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -2463,6 +2504,15 @@ def build_handler(controller):
             self.wfile.write(body)
 
         def do_POST(self) -> None:
+            if self.path == "/api/cache":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                if payload.get("clear") is not True or self.headers.get_content_type() != "application/json":
+                    self.send_error(HTTPStatus.BAD_REQUEST, "Expected a JSON cache cleanup request")
+                    return
+                self._send_json(scan_cache(controller.project_root, clear=True))
+                return
             if self.path == "/download/selected":
                 payload = self._read_json_body() or {}
                 raw_paths = payload.get("relative_paths")

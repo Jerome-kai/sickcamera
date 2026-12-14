@@ -22,6 +22,7 @@ class VideoRecorder:
         self.fps = fps
         self.first_frame_at = None
         self.last_pts = -1
+        self.encoded_bytes = 0
         self.container = av.open(str(self.partial), "w", format="mp4")
         try:
             self.stream = self.container.add_stream("libx264", rate=fps)
@@ -47,8 +48,14 @@ class VideoRecorder:
         frame.pts = pts
         frame.time_base = Fraction(1, self.fps)
         for packet in self.stream.encode(frame):
+            size = packet.size
             self.container.mux(packet)
+            self.encoded_bytes += size
         self.last_pts = pts
+
+    def progress(self) -> str:
+        seconds = max(0, self.last_pts) // self.fps
+        return f"{seconds // 60:02d}:{seconds % 60:02d}  {self.encoded_bytes / 1048576:.1f} MiB"
 
     def close(self, *, save: bool = True) -> None:
         try:

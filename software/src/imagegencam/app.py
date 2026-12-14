@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from threading import Thread
 
+from .cache import scan_cache
 from .config import (
     MagicHistoryStore,
     ModelPresetStore,
@@ -71,6 +73,8 @@ def main() -> None:
     )
     web_server = WebServerThread(controller, host, port)
     web_server.start()
+    Thread(target=scan_cache, args=(project_root,), kwargs={"clear": True, "automatic": True},
+           name="cache-cleanup", daemon=True).start()
 
     try:
         controller.run()

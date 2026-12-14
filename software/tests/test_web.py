@@ -273,6 +273,60 @@ class LatestGeneratedPathTests(unittest.TestCase):
             self.assertEqual(again.stat().st_mtime_ns, first_mtime)
             self.assertIsNone(get_or_create_thumbnail(controller, "../escape.jpg"))
 
+    def test_cache_cleanup_only_reclaims_old_disposable_files(self) -> None:
+        import json
+        import os
+        import time
+        from urllib.request import Request, urlopen
+
+        from imagegencam.cache import scan_cache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+
+            def create(name, days=10):
+                path = data / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"data")
+                stamp = time.time() - days * 86400
+                os.utime(path, (stamp, stamp))
+                return path
+
+            job = "20261214-123000-123456-24fps-ai"
+            frames = "queue/generation/frames"
+            thumb = create("thumbnails/day/photo.jpg")
+            orphan = create(f"{frames}/{job}/0.png", days=2)
+            protected = [
+                create("videos/original.mp4"), create("videos/recording.mp4.part"),
+                create("generated/day/photo.jpg"), create("thumbnails/day/recent.jpg", days=0),
+                create(f"{frames}/{job}/unknown.jpg"),
+            ]
+            for fps, folder in ((25, "generation"), (30, "failed")):
+                kept = job.replace("24fps", f"{fps}fps")
+                protected.append(create(f"{frames}/{kept}/1.png"))
+                protected.append(create(f"queue/{folder}/{kept}.json"))
+            (data / "thumbnails/link").symlink_to(data / "generated/day")
+            (data / "thumbnails/file.jpg").symlink_to(protected[2])
+            self.assertEqual(scan_cache(root, clear=True, automatic=True)["files"], 1)
+            self.assertFalse(thumb.exists())
+            self.assertTrue(orphan.exists())
+            with ThreadingHTTPServer(("127.0.0.1", 0), build_handler(_FakeController(root))) as server:
+                Thread(target=server.serve_forever, daemon=True).start()
+                url = f"http://127.0.0.1:{server.server_port}/api/cache"
+                try:
+                    with urlopen(url) as response:
+                        self.assertEqual(json.load(response)["bytes"], 4)
+                    self.assertTrue(orphan.exists())
+                    request = Request(url, data=b'{"clear":true}', headers={"Content-Type": "application/json"})
+                    with urlopen(request) as response:
+                        self.assertEqual(json.load(response), {"bytes": 4, "files": 1, "errors": 0})
+                finally:
+                    server.shutdown()
+            self.assertFalse(orphan.exists())
+            self.assertTrue(all(path.is_file() for path in protected))
+            self.assertEqual(scan_cache(root, clear=True)["files"], 0)
+
     def test_gallery_downloads_only_finished_video_files(self) -> None:
         import json
         from urllib.error import HTTPError

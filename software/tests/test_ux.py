@@ -113,6 +113,8 @@ class _SleepStub:
         self.state = _FakeState()
         self.state_lock = Lock()
         self.display = _FakeDisplay()
+        self.latest_frame_lock = Lock()
+        self.album_preload_generation = 0
         self.last_drawn_mode = "preview"
         self.sleep_after_seconds = 300.0
         self.sleep_active = False
@@ -125,6 +127,7 @@ class _SleepStub:
 
     _should_sleep = ImageGenCamController._should_sleep
     _enter_sleep = ImageGenCamController._enter_sleep
+    _invalidate_album_cache = ImageGenCamController._invalidate_album_cache
     _wake_from_sleep = ImageGenCamController._wake_from_sleep
     _check_stale_camera = ImageGenCamController._check_stale_camera
 
@@ -165,6 +168,17 @@ class SleepTests(unittest.TestCase):
         self.assertTrue(stub.sleep_active)
         self.assertEqual(stub.state.mode, "sleep")
         self.assertEqual(stub.display.backlight_calls, [0])
+
+    def test_sleep_releases_image_buffers_and_invalidates_pending_preloads(self) -> None:
+        stub = _SleepStub()
+        caches = ("latest_preview_frame", "latest_display_frame", "capture_feedback_frame",
+                  "preview_chrome_cache", "album_cached_image", "album_source_cached_image", "album_qr_cached_image")
+        for key in caches:
+            setattr(stub, key, object())
+        stub._enter_sleep()
+        self.assertEqual(stub.album_preload_generation, 1)
+        for key in caches:
+            self.assertIsNone(getattr(stub, key))
 
     def test_waking_restores_backlight_and_preview(self) -> None:
         stub = _SleepStub()

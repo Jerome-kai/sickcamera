@@ -42,6 +42,15 @@ class VideoTests(unittest.TestCase):
         with av.open(str(recorder.path)) as clip:
             self.assertEqual([frame.time for frame in clip.decode(video=0)], [0, 0.5])
 
+    def test_progress_uses_recording_timestamps_and_encoded_bytes(self):
+        recorder = VideoRecorder(self.root, self.image.size, 24)
+        self.assertEqual(recorder.progress(), "00:00  0.0 MiB")
+        recorder.write(self.image, 5)
+        recorder.write(self.image, 70)
+        self.assertTrue(recorder.progress().startswith("01:05  "))
+        self.assertGreater(recorder.encoded_bytes, 0)
+        recorder.close()
+
     def test_empty_or_aborted_recordings_are_removed(self):
         recorder = VideoRecorder(self.root, self.image.size, 24)
         with self.assertRaisesRegex(RuntimeError, "No frames"):
