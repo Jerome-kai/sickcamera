@@ -1408,7 +1408,7 @@ def render_page(controller, message: str = "") -> bytes:
 
         <section class="panel" id="panel-remote">
           <div class="section-title"><h3>Remote</h3></div>
-          <p class="status">Watch the camera display. From photo preview, press Down for video. Use Up or Down to choose FPS, then Shutter to start or stop.</p>
+          <p class="status">Watch the camera display. For photo tools, press Prompt then Shutter. Up cycles the timer, Down toggles the grid, and Prompt saves. From preview, Down opens video. Use Up or Down to choose FPS, then Shutter to start or stop.</p>
           <div class="remote-pad">
             <button class="remote-btn remote-up" type="button" data-button="ui_up">▲<span>UP</span></button>
             <button class="remote-btn remote-album" type="button" data-button="ui_album">ALBM</button>

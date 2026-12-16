@@ -109,6 +109,12 @@ frame as a JPEG in the album and phone gallery. Select a prompt to return to
 AI photos. For an original MP4, enter video mode and record with **Direct Video**
 on the display. Both Direct modes work offline without an API key.
 
+### Photo timer and framing grid
+
+From photo preview, press **Prompt → Shutter** to open Capture tools. **Up** cycles through Off, 3, 5 and 10 seconds. **Down** toggles the rule-of-thirds grid. Press **Prompt** to save or **Album** to cancel. The same controls work from the phone remote.
+
+Tap **Shutter** to start the countdown. Press it again to cancel. The timer applies to Direct and AI photos. The grid appears on photo and video previews only. Both settings start off and persist across restarts.
+
 ### Recording video
 
 From the photo viewfinder, press **Down** for video mode. Use **Up / Down** to

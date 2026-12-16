@@ -104,7 +104,11 @@ DEFAULT_PROMPTS = {
     entry["id"]: entry["body"] for entry in DEFAULT_PROMPT_ENTRIES
 }
 
+PHOTO_TIMER_OPTIONS = (0, 3, 5, 10)
+
 DEFAULT_SETTINGS = {
+    "photo_timer_seconds": 0,
+    "framing_grid": 0,
     "app_background_theme": "aqua",
     "camera_username": "",
     "preview_warmth": 0,
@@ -368,6 +372,10 @@ def normalize_settings(data: dict[str, object]) -> dict[str, int | str]:
         60,
         160,
     )
+    timer = str(data.get("photo_timer_seconds", "0")).strip()
+    if timer in {str(seconds) for seconds in PHOTO_TIMER_OPTIONS}:
+        settings["photo_timer_seconds"] = int(timer)
+    settings["framing_grid"] = int(data.get("framing_grid") in (1, "1", "true"))
     settings["tutorial_seen"] = _clamp_int(
         data.get("tutorial_seen"),
         int(DEFAULT_SETTINGS["tutorial_seen"]),

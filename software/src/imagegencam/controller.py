@@ -31,6 +31,7 @@ import qrcode
 
 from .ai_video import edit_clip
 from .config import (
+    PHOTO_TIMER_OPTIONS,
     MagicHistoryStore,
     ModelPresetStore,
     PromptStore,
@@ -124,6 +125,8 @@ class RuntimeState:
     magic_mode_active: bool = False
     magic_prompt_title: str | None = None
     magic_prompt_ready: bool = False
+    photo_timer_seconds: int = 0
+    framing_grid: bool = False
 
 
 @dataclass
@@ -256,6 +259,8 @@ class ImageGenCamController:
         initial_prompt_id = self.prompt_order[0]
 
         self.state = RuntimeState(
+            photo_timer_seconds=int(settings["photo_timer_seconds"]),
+            framing_grid=bool(settings["framing_grid"]),
             prompts={button: entry["body"] for button, entry in self.prompt_entries.items()},
             prompt_titles={button: entry["title"] for button, entry in self.prompt_entries.items()},
             current_prompt_button=initial_prompt_id,
@@ -896,6 +901,10 @@ class ImageGenCamController:
         self.shutter_button_last_state = pressed
 
         if pressed and not was_pressed:
+            if self.state.mode == "countdown":
+                self.shutter_button_pressed_at = None
+                self._queue_shutter_event("shutter")
+                return
             self.shutter_button_pressed_at = now
             return
 
@@ -2212,8 +2221,16 @@ class ImageGenCamController:
         with self.latest_frame_lock:
             if frame_id == self.latest_preview_frame_id:
                 self.latest_display_frame = base
-        if video:
+        # Keep latest_display_frame and the capture source free of overlays.
+        if self.state.framing_grid or video:
             base = base.copy()
+        if self.state.framing_grid:
+            grid = ImageDraw.Draw(base, "RGBA")
+            for third in (1, 2):
+                x, y = WIDTH * third // 3, HEIGHT * third // 3
+                grid.line((x, 0, x, HEIGHT), fill=(255, 255, 255, 145))
+                grid.line((0, y, WIDTH, y), fill=(255, 255, 255, 145))
+        if video:
             draw = ImageDraw.Draw(base)
             recorder = self.video_recorder
             recording = recorder is not None
@@ -2235,13 +2252,42 @@ class ImageGenCamController:
             draw.text((6, HEIGHT - 19), hint, font=self._load_font(11), fill="white")
             self._render_to_display(base)
         else:
-            self._render_to_display(self._compose_preview_overlay(base), decorate_battery=False)
+            screen = self._compose_preview_overlay(base)
+            if self.state.photo_timer_seconds:
+                draw = ImageDraw.Draw(screen)
+                if self.state.mode == "countdown":
+                    left = max(1, math.ceil(self.countdown_end - time.monotonic()))
+                    draw.text((WIDTH // 2, HEIGHT // 2), str(left), anchor="mm", font=self._load_font(54),
+                              fill="white", stroke_width=3, stroke_fill="black")
+                    hint = "Shutter to cancel"
+                else:
+                    hint = f"Timer  {self.state.photo_timer_seconds}s"
+                draw.text((WIDTH // 2, HEIGHT - 15), hint, anchor="mm", font=self._load_font(13),
+                          fill="white", stroke_width=2, stroke_fill="black")
+            self._render_to_display(screen, decorate_battery=False)
+
+    def _render_capture_tools(self) -> None:
+        screen = self._get_modal_background().convert("RGB")
+        draw = ImageDraw.Draw(screen, "RGBA")
+        draw.rounded_rectangle((18, 16, WIDTH-18, HEIGHT-16), radius=16, fill=(10, 16, 24, 225))
+        delay = f"{self.timer_choice}s" if self.timer_choice else "Off"
+        grid = "On" if self.grid_choice else "Off"
+        draw.text((36, 34), "Capture tools", font=self._load_font(19), fill="white")
+        for y, button, title, value in ((83, "Up", "Timer", delay), (122, "Down", "Grid", grid)):
+            draw.text((36, y), button, font=self._load_font(14), fill="#ACD1FF")
+            draw.text((112, y), title, font=self._load_font(15), fill="white")
+            draw.text((WIDTH-38, y), value, anchor="ra", font=self._load_font(15), fill="white")
+        draw.text((36, HEIGHT-54), self.tools_hint, font=self._load_font(12), fill="white")
+        self._render_to_display(screen)
 
     def _render_prompt_picker_frame(self) -> None:
         screen = self._get_modal_background().convert("RGBA")
         screen = self._draw_side_tab(screen, icon="check", y=SIDE_CONTROL_TOP_Y, side="left", active=True)
         screen = self._draw_side_tab(screen, icon="back", y=SIDE_CONTROL_BOTTOM_Y, side="left")
         screen = self._draw_scroll_hints(screen)
+        ImageDraw.Draw(screen).text((WIDTH // 2, HEIGHT - 19), "Shutter for timer and grid",
+                                    anchor="mm", font=self._load_font(12), fill="white",
+                                    stroke_width=2, stroke_fill="black")
         item_font = self._load_font(14)
         visible_count = 4
         choices = [self.prompt_entries[button]["title"] for button in self.prompt_order] + ["Direct photo"]
@@ -4203,6 +4249,43 @@ class ImageGenCamController:
             self.state.status_message = "Original photo" if self.album_show_source else "Edited photo"
         self.last_drawn_mode = None
 
+    def _handle_capture_tools(self, event: str) -> None:
+        if event == "ui_up":
+            index = PHOTO_TIMER_OPTIONS.index(self.timer_choice)
+            self.timer_choice = PHOTO_TIMER_OPTIONS[(index + 1) % len(PHOTO_TIMER_OPTIONS)]
+        elif event == "ui_down":
+            self.grid_choice = not self.grid_choice
+        elif event == "ui_album":
+            self._exit_to_preview()
+        elif event == "ui_prompt":
+            try:
+                settings = self.settings_store.load()
+                settings.update(photo_timer_seconds=self.timer_choice, framing_grid=int(self.grid_choice))
+                self.settings_store.save(settings)
+            except OSError:
+                logger.exception("Could not save capture tools")
+                self.tools_hint = "Save failed. Prompt to retry"
+            else:
+                self.state.photo_timer_seconds = self.timer_choice
+                self.state.framing_grid = self.grid_choice
+                self._exit_to_preview()
+        self.last_drawn_mode = None
+
+    def _capture_photo(self) -> None:
+        if self.direct_photo:
+            self._take_direct_photo()
+        elif self.magic_mode_active:
+            self._enqueue_magic_generation_from_current_frame()
+        else:
+            self._enqueue_generation_from_current_frame()
+
+    def _check_countdown(self, now: float) -> None:
+        if self.state.mode != "countdown" or now < self.countdown_end:
+            return
+        self._exit_to_preview()
+        self.last_user_activity = now
+        self._capture_photo()
+
     def _handle_event(self, event: str) -> None:
         mode = self.get_status_snapshot()["mode"]
 
@@ -4223,6 +4306,14 @@ class ImageGenCamController:
                 self._advance_tutorial(-1)
             elif event == "ui_album":
                 self._finish_tutorial()
+            return
+
+        if mode == "countdown":
+            self._exit_to_preview()
+            return
+
+        if mode == "capture_tools":
+            self._handle_capture_tools(event)
             return
 
         if mode == "video":
@@ -4261,12 +4352,21 @@ class ImageGenCamController:
 
         if event == "shutter":
             if mode in {"preview", "capture_feedback"}:
-                if self.direct_photo:
-                    self._take_direct_photo()
-                elif self.magic_mode_active:
-                    self._enqueue_magic_generation_from_current_frame()
+                if self.state.photo_timer_seconds:
+                    self.countdown_end = time.monotonic() + self.state.photo_timer_seconds
+                    with self.state_lock:
+                        self.state.mode = "countdown"
+                        self.state.status_message = "Photo timer running"
+                    self.last_drawn_mode = None
                 else:
-                    self._enqueue_generation_from_current_frame()
+                    self._capture_photo()
+            elif mode == "prompt_picker":
+                self.timer_choice = self.state.photo_timer_seconds
+                self.grid_choice = self.state.framing_grid
+                self.tools_hint = "Prompt saves   Album cancels"
+                with self.state_lock:
+                    self.state.mode = "capture_tools"
+                self.last_drawn_mode = None
             elif mode == "album":
                 self._toggle_album_compare()
             elif mode == "wifi_menu":
@@ -4417,6 +4517,7 @@ class ImageGenCamController:
                 except Empty:
                     pass
 
+                self._check_countdown(now)
                 snapshot = self.get_status_snapshot()
                 mode = snapshot["mode"]
 
@@ -4453,7 +4554,7 @@ class ImageGenCamController:
                         self._render_capture_feedback_frame()
                         self.menu_last_redraw_at = now
                         self.last_drawn_mode = mode
-                elif mode in {"preview", "video"}:
+                elif mode in {"preview", "video", "countdown"}:
                     with self.latest_frame_lock:
                         frame_id = self.latest_preview_frame_id
                     if (
@@ -4469,6 +4570,10 @@ class ImageGenCamController:
                         self.last_drawn_mode = mode
                         self.last_rendered_frame_id = frame_id
                         self.preview_overlay_dirty = False
+                elif mode == "capture_tools":
+                    if self.last_drawn_mode != mode:
+                        self._render_capture_tools()
+                        self.last_drawn_mode = mode
                 elif mode == "prompt_picker":
                     if (
                         self.last_drawn_mode != mode
