@@ -43,6 +43,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -508,6 +512,7 @@ private fun ThemeSwatches(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
 
 // ---- Capture -------------------------------------------------------------------
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CaptureCard() {
     val context = LocalContext.current
@@ -536,6 +541,24 @@ private fun CaptureCard() {
 
     GlassCard {
         Column {
+            Text("Photo timer", style = MaterialTheme.typography.titleSmall)
+            val timers = io.github.jeromekai.latent.core.model.Settings.timerOptions
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                timers.forEachIndexed { index, seconds ->
+                    SegmentedButton(
+                        selected = settings.photoTimerSeconds == seconds,
+                        onClick = { container.saveSettings { it.copy(photoTimerSeconds = seconds) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, timers.size),
+                        icon = {},
+                        label = { Text(if (seconds == 0) "Off" else "${seconds}s") },
+                    )
+                }
+            }
+            SwitchRow(
+                title = "Framing grid",
+                detail = "Show thirds on the photo and video preview.",
+                checked = settings.framingGrid,
+            ) { on -> container.saveSettings { it.copy(framingGrid = on) } }
             SwitchRow(
                 title = "Volume keys take photos",
                 detail = "While the camera is open, a volume key takes the photo. Hold it for magic mode.",

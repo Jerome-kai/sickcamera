@@ -269,6 +269,9 @@ object Normalize {
             selectedModelId = text(obj["selected_model_id"]).trim(),
             saveToPhoneGallery = flag(obj["save_to_phone_gallery"], d.saveToPhoneGallery),
             volumeKeyShutter = flag(obj["volume_key_shutter"], d.volumeKeyShutter),
+            photoTimerSeconds = text(obj["photo_timer_seconds"]).toIntOrNull()
+                ?.takeIf { it in Settings.timerOptions } ?: d.photoTimerSeconds,
+            framingGrid = flag(obj["framing_grid"], d.framingGrid),
         )
     }
 
@@ -294,6 +297,8 @@ object Normalize {
         put("selected_model_id", s.selectedModelId)
         put("save_to_phone_gallery", s.saveToPhoneGallery)
         put("volume_key_shutter", s.volumeKeyShutter)
+        put("photo_timer_seconds", s.photoTimerSeconds)
+        put("framing_grid", s.framingGrid)
     }
 
     // ---- generation metadata ----------------------------------------------

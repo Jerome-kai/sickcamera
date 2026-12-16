@@ -120,7 +120,13 @@ data class Settings(
     val saveToPhoneGallery: Boolean = true,
     /** Volume keys fire the shutter while the camera screen is open. */
     val volumeKeyShutter: Boolean = true,
-)
+    val photoTimerSeconds: Int = 0,
+    val framingGrid: Boolean = false,
+) {
+    companion object {
+        val timerOptions = listOf(0, 3, 5, 10)
+    }
+}
 
 /** What a finished image remembers about how it was made. */
 data class GenerationMetadata(

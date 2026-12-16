@@ -134,6 +134,21 @@ class StoreTest {
     }
 
     @Test
+    fun cameraToolsPersistAndOldOrUnknownDelaysDefaultToOff() {
+        val file = File(tmp.root, "settings.json")
+        file.writeText("""{"photo_timer_seconds":99}""")
+        val store = SettingsStore(file)
+        assertEquals(0, store.value.photoTimerSeconds)
+        assertEquals(false, store.value.framingGrid)
+        for (delay in listOf(3, 5, 10, 0)) {
+            store.update { it.copy(photoTimerSeconds = delay, framingGrid = true) }
+            val saved = SettingsStore(file).value
+            assertEquals(delay, saved.photoTimerSeconds)
+            assertEquals(true, saved.framingGrid)
+        }
+    }
+
+    @Test
     fun settingsRoundTripExactly() {
         val file = File(tmp.root, "settings.json")
         val store = SettingsStore(file)

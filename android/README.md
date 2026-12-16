@@ -29,6 +29,12 @@ work offline without an API key. Originals appear in the app’s Album or Videos
 list. With phone gallery saving enabled, photos also go to Pictures/Latent and
 videos to Movies/Latent on Android 10 and later.
 
+## Photo timer and framing grid
+
+In **Settings → Capture**, set the photo timer to Off, 3, 5 or 10 seconds. Tap the shutter or use the enabled volume shortcut to start a countdown. Tap **Cancel timer** or press Back to cancel. Leaving the app cancels the pending shot. Hold the shutter in AI mode to seed Magic immediately.
+
+Turn on **Framing grid** to show thirds on the photo and video previews. The grid stays out of saved media. Both tools default to off and remember your choices.
+
 ## Video
 
 Choose a prompt and model on the photo screen, then tap **Video**. The FPS

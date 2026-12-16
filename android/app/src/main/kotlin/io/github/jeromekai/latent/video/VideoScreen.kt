@@ -32,6 +32,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jeromekai.latent.AppContainer
+import io.github.jeromekai.latent.camera.FramingGrid
+import io.github.jeromekai.latent.camera.displayAspect
 import io.github.jeromekai.latent.camera.cameraProvider
 import io.github.jeromekai.latent.core.gallery.Gallery
 import io.github.jeromekai.latent.core.queue.GenerationJob
@@ -95,6 +97,8 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
     var recording by remember { mutableStateOf<Recording?>(null) }
     var progress by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    val settings by container.settings.settings.collectAsStateWithLifecycle()
+    var previewAspect by remember(fps) { mutableStateOf<Float?>(null) }
     var ready by remember(fps) { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var showClips by remember { mutableStateOf(false) }
@@ -109,6 +113,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             provider.unbindAll()
             val camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
+            previewAspect = preview.displayAspect()
             val ranges = camera.cameraInfo.supportedFrameRateRanges
             ready = ranges.isEmpty() || ranges.any { it.contains(fps) }
             message = if (ready) "" else "$fps FPS unavailable on this camera"
@@ -181,6 +186,7 @@ internal fun VideoScreen(container: AppContainer, onBack: () -> Unit) {
 
     Box(Modifier.fillMaxSize().systemBarsPadding()) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        if (settings.framingGrid) previewAspect?.let { FramingGrid(it) }
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Button(onClick = onBack, enabled = recording == null) { Text("Photo") }
             Button(onClick = { showClips = true }, enabled = recording == null && !saving) { Text("Videos") }

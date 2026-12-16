@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -282,6 +283,7 @@ private fun CameraContent(
         onDispose { displays.unregisterDisplayListener(listener) }
     }
 
+    var previewAspect by remember(lensBack) { mutableStateOf<Float?>(null) }
     LaunchedEffect(lensBack) {
         // The provider future can fail too (camera service down), and an
         // exception escaping a LaunchedEffect would crash the app, so the
@@ -292,6 +294,7 @@ private fun CameraContent(
             val selector = if (lensBack) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
             provider.unbindAll()
             val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
+            previewAspect = preview.displayAspect()
             hasFlash = camera.cameraInfo.hasFlashUnit()
         } catch (error: CancellationException) {
             throw error
@@ -310,10 +313,27 @@ private fun CameraContent(
     var lastShotAt by remember { mutableStateOf(0L) }
     var lastMagicAt by remember { mutableStateOf(0L) }
 
-    fun capture(magic: Boolean) {
+    var deadline by remember { mutableStateOf<Long?>(null) }
+    var remaining by remember { mutableStateOf(0) }
+    BackHandler(enabled = deadline != null) { deadline = null }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) deadline = null
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun capture(magic: Boolean, timerElapsed: Boolean = false) {
         val now = SystemClock.uptimeMillis()
-        if (now - (if (magic) lastMagicAt else lastShotAt) < SHUTTER_DEBOUNCE_MS) return
-        if (magic) lastMagicAt = now else lastShotAt = now
+        if (!timerElapsed) {
+            if (deadline != null) {
+                deadline = null
+                return
+            }
+            if (now - (if (magic) lastMagicAt else lastShotAt) < SHUTTER_DEBOUNCE_MS) return
+            if (magic) lastMagicAt = now else lastShotAt = now
+        }
 
         // Refuse before taking the photo, as the camera did, so a refused press
         // gives no flash. CameraSession.shoot and seedMagic check the same
@@ -329,6 +349,11 @@ private fun CameraContent(
             session.refusal()?.let { session.say(it, isError = true); return }
         }
 
+        if (!timerElapsed && !magic && settings.photoTimerSeconds > 0) {
+            remaining = settings.photoTimerSeconds
+            deadline = now + remaining * 1000L
+            return
+        }
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val snapshot: Bitmap? = previewView.bitmap
         frozen = snapshot?.asImageBitmap()
@@ -365,8 +390,23 @@ private fun CameraContent(
         onDispose { ShutterBus.active = false }
     }
     val currentCapture by rememberUpdatedState(::capture)
+    LaunchedEffect(deadline) {
+        val end = deadline ?: return@LaunchedEffect
+        while (deadline == end) {
+            val left = end - SystemClock.uptimeMillis()
+            if (left <= 0) {
+                deadline = null
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    currentCapture(false, true)
+                }
+                break
+            }
+            remaining = ((left + 999) / 1000).toInt()
+            delay((left - 1) % 1000 + 1)
+        }
+    }
     LaunchedEffect(Unit) {
-        ShutterBus.events.collect { event -> currentCapture(event == ShutterEvent.MAGIC) }
+        ShutterBus.events.collect { event -> currentCapture(event == ShutterEvent.MAGIC, false) }
     }
 
     // Transient status line, like the camera's status_message. The text is kept
@@ -392,6 +432,19 @@ private fun CameraContent(
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+
+        if (settings.framingGrid) previewAspect?.let { FramingGrid(it) }
+        if (deadline != null) {
+            Text(
+                remaining.toString(), fontSize = 64.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.align(Alignment.Center).background(Color(0x99000000), CircleShape).padding(26.dp),
+            )
+            Button(
+                onClick = { deadline = null },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp),
+            ) { Text("Cancel timer") }
+            return@Box
+        }
 
         // Frozen frame cross-fading back to live, with the camera's flash
         // curve: white at alpha 220 * (1 - progress)^1.8.
@@ -535,11 +588,16 @@ private fun CameraContent(
                         )
                     }
                 }
-                ShutterButton(
-                    magic = sessionState.magicActive,
-                    onTap = { capture(magic = false) },
-                    onHold = { capture(magic = true) },
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    ShutterButton(
+                        magic = sessionState.magicActive,
+                        onTap = { capture(magic = false) },
+                        onHold = { capture(magic = true) },
+                    )
+                    if (settings.photoTimerSeconds > 0) {
+                        Text("${settings.photoTimerSeconds}s", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
                 RoundIcon(size = 56, onClick = { lensBack = !lensBack }) {
                     Icon(Icons.Filled.FlipCameraAndroid, "Switch camera", tint = Color.White)
                 }
